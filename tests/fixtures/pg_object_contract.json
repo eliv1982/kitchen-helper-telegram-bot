@@ -118,6 +118,15 @@
       ""
     ],
     [
+      "conversations",
+      6,
+      "context_reset_boundary",
+      "bigint",
+      true,
+      "0",
+      ""
+    ],
+    [
       "email_login_challenges",
       1,
       "id",
@@ -1405,6 +1414,33 @@
       ""
     ],
     [
+      "turn_requests",
+      20,
+      "recipe_message_id",
+      "bigint",
+      false,
+      "",
+      ""
+    ],
+    [
+      "turn_requests",
+      21,
+      "recipe_position",
+      "integer",
+      false,
+      "",
+      ""
+    ],
+    [
+      "turn_requests",
+      22,
+      "recipe_reset_boundary",
+      "bigint",
+      false,
+      "",
+      ""
+    ],
+    [
       "users",
       1,
       "id",
@@ -1563,6 +1599,13 @@
       "u",
       true,
       "UNIQUE(user_id,provider,subject)"
+    ],
+    [
+      "conversations",
+      "ck_conversations_context_reset_boundary_non_negative",
+      "c",
+      true,
+      "CHECK((context_reset_boundary>=0))"
     ],
     [
       "conversations",
@@ -2564,6 +2607,34 @@
       "c",
       true,
       "CHECK(((status::text<>'processing')OR((processing_started_at IS NOT NULL)AND(lease_expires_at IS NOT NULL))))"
+    ],
+    [
+      "turn_requests",
+      "ck_turn_requests_recipe_binding_paired",
+      "c",
+      true,
+      "CHECK((((recipe_message_id IS NULL)AND(recipe_position IS NULL)AND(recipe_reset_boundary IS NULL))OR((recipe_message_id IS NOT NULL)AND(recipe_position IS NOT NULL)AND(recipe_reset_boundary IS NOT NULL))))"
+    ],
+    [
+      "turn_requests",
+      "ck_turn_requests_recipe_message_id_range",
+      "c",
+      true,
+      "CHECK(((recipe_message_id IS NULL)OR((recipe_message_id>=1)AND(recipe_message_id<='9007199254740991'::bigint))))"
+    ],
+    [
+      "turn_requests",
+      "ck_turn_requests_recipe_position_range",
+      "c",
+      true,
+      "CHECK(((recipe_position IS NULL)OR((recipe_position>=0)AND(recipe_position<=4))))"
+    ],
+    [
+      "turn_requests",
+      "ck_turn_requests_recipe_reset_boundary_range",
+      "c",
+      true,
+      "CHECK(((recipe_reset_boundary IS NULL)OR((recipe_reset_boundary>=0)AND(recipe_reset_boundary<='9007199254740991'::bigint))))"
     ],
     [
       "turn_requests",
@@ -3767,7 +3838,7 @@
       "hh_owner"
     ]
   ],
-  "revision": "0014_user_measure_overrides",
+  "revision": "0015_recipe_context_binding",
   "sequence": [
     [
       "messages_id_seq",

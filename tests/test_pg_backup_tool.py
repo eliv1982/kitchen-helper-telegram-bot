@@ -17,6 +17,7 @@ import pytest
 from house_helper.persistence import pg_backup as backup
 from house_helper.persistence import pg_contract
 from house_helper.persistence import pg_credentials
+from tests.revisions import HEAD_REVISION
 from tests.test_pg_backup import _manifest
 
 from deploy.postgres import maintenance
@@ -116,14 +117,14 @@ def _fixture():
 
 
 def test_a_matching_restored_catalog_has_no_verification_failures():
-    manifest = _manifest()
+    manifest = _manifest(alembic_revision=HEAD_REVISION)
     # The fixture's sequence is the real one; align the manifest's max row with the
     # synthetic table data used here.
     manifest["sequence"]["max_messages_id"] = 3
     output = _verification_output(manifest, _fixture())
     result = maintenance._parse_verification(output, manifest, fixture=_fixture())
     assert result.failures == []
-    assert result.evidence["revision"] == "0014_user_measure_overrides"
+    assert result.evidence["revision"] == HEAD_REVISION
 
 
 def test_a_table_digest_mismatch_is_reported():

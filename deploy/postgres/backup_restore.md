@@ -16,13 +16,42 @@ text and the Frozen Specification differ, the specification wins.
 |---|---|
 | `deploy/postgres/maintenance.py` | Root host tool: Mode B verification, backup, archive verification, target-cluster restore, isolated rehearsal. It launches disposable `postgres:16.x` client containers (BAK-13). |
 | `house_helper/persistence/pg_backup.py` | Pure format-v2 contract: frozen dump flags, manifest, table digests, scoped `SEQUENCE SET` extraction, sequence invariant, archive reader/writer, normalized object contract. |
-| `tests/fixtures/pg_object_contract.json` | The normalized object contract generated from a fresh, disposable run of the real migration chain at `0014_user_measure_overrides` (never from an existing cluster). A new migration deliberately regenerates it with `maintenance.py write-object-contract-fixture --output tests/fixtures/pg_object_contract.json`; a hand edit is a review event. |
+| `tests/fixtures/pg_object_contract.json` | The normalized object contract generated from a fresh, disposable run of the real migration chain at `0015_recipe_context_binding` (never from an existing cluster). It must be generated from an application image built from the matching revision: `maintenance.py write-object-contract-fixture --output tests/fixtures/pg_object_contract.json --app-image <task-specific-tag>`. Do not rely on the default `house-helper:local` tag unless its identity is proven to contain this revision. A new migration deliberately regenerates it; a hand edit is a review event. |
 | `tests/test_pg_backup.py` | Offline contract tests (no Docker). |
 | `tests/test_pg_backup_tool.py` | Offline host-tool boundary tests. |
 
 The Compose `backup` and `restore` services remain fail-closed app-image one-shots. They
 are **not** the implementation: the application image intentionally contains no
 `pg_dump`/`pg_restore` (BAK-13). Do not repurpose them by adding client binaries.
+
+### 1.1 Object-contract revision and image provenance
+
+The checked-in contract's `revision` is `0015_recipe_context_binding`, the repository
+migration head. Archive verification, offsite publication, restore and rehearsal enforce
+**exact equality** between an archive's manifest `alembic_revision` and the selected
+object contract, so a recovery point of another revision is refused until it is handled
+from the matching checkout.
+
+Regenerate the contract only from an application image built from the matching revision,
+tagged uniquely for the task:
+
+```sh
+docker build -t house-helper:oc02-contract-<token> .
+python deploy/postgres/maintenance.py write-object-contract-fixture \
+  --output tests/fixtures/pg_object_contract.json \
+  --app-image house-helper:oc02-contract-<token>
+```
+
+Before building, confirm the tag does not already exist; never overwrite an existing
+image tag. After generating, confirm the reported revision and digest, and review the
+semantic delta (objects added or removed). The generator runs the real migration chain in
+its own disposable, network-isolated PostgreSQL container with temporary data; it never
+reads an existing cluster. Do not hand-edit the output.
+
+Historical compatibility is revision-bound: one current checked-in default contract;
+historical contracts remain in their matching historical checkouts; an explicitly
+supplied contract path is still honored. There is no cross-revision registry and no
+automatic contract selection.
 
 ## 2. Prerequisites
 

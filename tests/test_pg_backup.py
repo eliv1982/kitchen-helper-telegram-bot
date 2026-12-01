@@ -18,6 +18,7 @@ import pytest
 from house_helper.persistence import pg_artifacts
 from house_helper.persistence import pg_backup as backup
 from house_helper.persistence import pg_contract
+from tests.revisions import HEAD_REVISION
 
 
 def _manifest(**overrides):
@@ -447,7 +448,7 @@ def test_the_checked_in_object_contract_is_the_image_revision():
     fixture = backup.load_object_contract_fixture(
         Path(__file__).parent / "fixtures" / "pg_object_contract.json"
     )
-    assert fixture["revision"] == "0014_user_measure_overrides"
+    assert fixture["revision"] == HEAD_REVISION
     assert fixture["format"] == backup.OBJECT_CONTRACT_FORMAT
     names = {row[2] for row in fixture["relations"] if row[0] == "r"}
     assert names == set(pg_contract.expected_tables())

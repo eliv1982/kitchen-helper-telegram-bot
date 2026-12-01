@@ -4,12 +4,12 @@
 | Field | Value |
 |---|---|
 | Increment | PP-01-A2-1 Durable Recipe Context (backend and persistence only) |
-| Date | 2026-11-29 (implementation record); 2026-12-01 (documentary closure, §18) |
+| Date | 2026-11-29 (implementation record); 2026-12-01 (documentary closure, §18); 2026-12-01 (OC-02 object-contract regeneration, §20) |
 | Baseline | `main` @ `4a43fed` (planning baseline); Production `9c03b75f9815`, PostgreSQL 16.15, schema `0014_user_measure_overrides` |
 | Normative architecture | [`PP-01-A2_Architecture_Lock_v1.1.md`](../architecture/PP-01-A2_Architecture_Lock_v1.1.md) — FROZEN v1.1 / OWNER ACCEPT (A2-LOCK-09 amendment; v1.0 preserved) |
 | Accepted scope | [`PP-01-A2-1_Scope_Lock_v1.1.md`](PP-01-A2-1_Scope_Lock_v1.1.md) — OWNER ACCEPTED 2026-11-30 (A2-LOCK-09 amendment only) |
-| Status | **IMPLEMENTATION OWNER ACCEPT — DOCUMENTARY CLOSURE COMPLETE — READY FOR OWNER-CONTROLLED COMMIT** (2026-12-01; §18; working tree only). Final independent dispositions: A2-01, A2-02, A2-03, A2-04, A2-06, A2-07, A2-08 and RA-01-01 VERIFIED / CLOSED; A2-05 VERIFIED WITH OWNER-ACCEPTED RESIDUAL LIMITATION (KHD-69). RA-01 and RA-02 execution compliance: PASS. Not closed in Git: commit, push and CI remain Owner-controlled and pending; FV-01 (§16) and PG-01 (§15) predate R3 and are not evidence for the corrected tree. A bounded test-only CI-FIX-01 correction for CI run 46585502115 is recorded in §19; it changes no production code, migration or CI configuration, and no CI PASS is claimed |
-| Not done | No commit, push, CI run, migration against a Production/real application database, provider call, deployment or activation. The PostgreSQL 16.15 test-server evidence is PG-01 (§15) and does not touch Production. Documentary closure and commit preparation only (§18); the final implementation CI has not run |
+| Status | **IMPLEMENTATION OWNER ACCEPT — DOCUMENTARY CLOSURE COMPLETE — READY FOR OWNER-CONTROLLED COMMIT** (2026-12-01; §18; working tree only). Final independent dispositions: A2-01, A2-02, A2-03, A2-04, A2-06, A2-07, A2-08 and RA-01-01 VERIFIED / CLOSED; A2-05 VERIFIED WITH OWNER-ACCEPTED RESIDUAL LIMITATION (KHD-69). RA-01 and RA-02 execution compliance: PASS. Not closed in Git: commit, push and CI remain Owner-controlled and pending; FV-01 (§16) and PG-01 (§15) predate R3 and are not evidence for the corrected tree. A bounded test-only CI-FIX-01 correction for CI run 46585502115 is recorded in §19; it changes no production code, migration or CI configuration, and no CI PASS is claimed. *[OC-02, §20 (2026-12-01): the object-contract fixture is regenerated at `0015` and the current-head guard aligned; A2-1 is committed as `c4f0c01` (pushed) and CI-FIX-01 as `640e499` (committed locally, not pushed). Full CI PASS for the corrected tree is still not claimed.]* |
+| Not done | No commit, push, CI run, migration against a Production/real application database, provider call, deployment or activation. The PostgreSQL 16.15 test-server evidence is PG-01 (§15) and does not touch Production. Documentary closure and commit preparation only (§18); the final implementation CI has not run. *[OC-02: no Production migration, recovery rehearsal, deployment or activation was performed; Owner commit/push/CI of the OC-02 corrections remain pending.]* |
 
 This record describes what was implemented, how it was verified offline, and what remains
 outside A2-1. It claims no Owner implementation acceptance, no independent audit
@@ -1065,7 +1065,7 @@ here), Owner-controlled Git staging/commit/push and Owner-confirmed CI, the disp
 migration and rollback rehearsal, the compatible rollback artifact, model-specific context
 limits and provider-error classification, the KHD-50 behavioral evaluation, and separate Owner
 release authorization under KHD-29. Production remains `9c03b75f9815`, PostgreSQL 16.15,
-schema `0014_user_measure_overrides`; migration 0015 exists only in the working tree.
+schema `0014_user_measure_overrides`; migration 0015 was then working-tree-only *[now committed as `c4f0c01`; §20]*.
 
 ## 17. PP-01-A2-1-R3 — bounded correction RA-01-01 (2026-12-01)
 
@@ -1209,7 +1209,7 @@ No migration, schema, Architecture Lock, Scope Lock or `DECISIONS.md` change.
 - A full offline suite, PostgreSQL run, CI, commit, push, release, deployment or activation is
   not claimed by this section. All §12 and §14.8 gates remain open and unchanged. Production
   remains `9c03b75f9815`, PostgreSQL 16.15, schema `0014_user_measure_overrides`; migration 0015
-  exists only in the working tree.
+  was then working-tree-only *[now committed as `c4f0c01`; §20]*.
 
 ### 17.8 Status
 
@@ -1314,7 +1314,7 @@ RA-01-01 correction. The final implementation CI has **not** run.
   activation is authorized.
 
 Production remains unchanged: HEAD `9c03b75f9815fd5f071a2134c8f3b7fc8330b9ca`, PostgreSQL
-16.15, schema `0014_user_measure_overrides`; migration 0015 exists only in the working tree
+16.15, schema `0014_user_measure_overrides`; migration 0015 is committed as `c4f0c01` (§20)
 and is applied nowhere.
 
 ### 18.6 Documentary scope and execution record
@@ -1446,7 +1446,196 @@ configuration was modified.
 
 **EXECUTION COMPLIANCE: PASS.**
 
-CI is **not** declared PASS: the correction is uncommitted, and a new Owner-controlled CI run
-is required to confirm it. Production remains `9c03b75f9815`, PostgreSQL 16.15, schema
-`0014_user_measure_overrides`; migration 0015 exists only in the working tree. All §18.5
-release gates remain open and unchanged.
+CI is **not** declared PASS: CI-FIX-01 is committed locally as `640e499` and is not pushed,
+and a new Owner-controlled CI run is required to confirm the corrected tree. Production
+remains `9c03b75f9815`, PostgreSQL 16.15, schema `0014_user_measure_overrides`; migration
+0015 is committed as `c4f0c01` (§20) and is applied nowhere. All §18.5 release gates remain
+open and unchanged.
+
+## 20. PP-01-A2-1-OC-02 — object-contract regeneration and verification (2026-12-01)
+
+Bounded generated-artifact and test correction. No production source, ORM model, schema,
+migration or generator change; no Git, CI, production PostgreSQL, provider, VPS, remote or
+credential access. The existing generator was used unchanged against its own disposable
+container. Production release and feature activation remain unauthorized.
+
+### 20.1 OC-01 finding and disposition
+
+OC-01 found that the checked-in object contract was still at `0014_user_measure_overrides`
+while the repository migration head is `0015_recipe_context_binding`. Backup, offsite
+publication, restore and rehearsal require an archive manifest's `alembic_revision` to
+equal the selected object contract **exactly**, so a revision-0015 recovery point would be
+refused by archive verification and every downstream path while the fixture remained at
+0014. This is a closure-artifact defect, not a defect in the accepted A2-1 functional
+architecture. The existing generator
+(`deploy/postgres/maintenance.py::migration_chain_object_contract`,
+`write-object-contract-fixture`) is sufficient. The revision-bound compatibility model is
+preserved: one current checked-in default contract, historical contracts available in
+their matching historical checkouts, explicit contract-path overrides unchanged, and no
+new registry or automatic cross-revision selection.
+
+**OC-01 technical assessment: ACCEPT.**
+
+**OC-01 execution compliance: FAIL** — a directory-scoped search was performed. The
+technical assessment and the execution-compliance outcome are distinct and both are
+preserved here.
+
+### 20.2 Generation preflight and image provenance
+
+- Docker server 29.9.3 available.
+- Client image: the Compose-pinned
+  `postgres@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea`
+  (present; digest verified).
+- The generator starts its own disposable `--network none` PostgreSQL container with a
+  tmpfs `PGDATA`, applies `db/roles.sql`, creates a fresh `template0` database owned by
+  `hh_owner`, and runs the image's real Alembic chain to head. No existing cluster, test
+  harness database, production credential or named volume is used.
+- Application image: built locally from this checkout with the unique, previously absent
+  tag `house-helper:oc02-20261201-a1` (`VCS_REF=oc02-image`); image ID
+  `sha256:fc9ffd41de00bfce95714709be6d895b9009fb78d3b4eab1ed5ae5ffba03e7f1`. Verified
+  inside the image: `0015_recipe_context_binding.py` present (9,791 bytes) and
+  `alembic heads` = `0015_recipe_context_binding (head)`. The default
+  `house-helper:local` tag was not used.
+
+### 20.3 Generation command and artifact digest
+
+```sh
+python deploy/postgres/maintenance.py write-object-contract-fixture \
+  --output tests/fixtures/pg_object_contract.json \
+  --app-image house-helper:oc02-20261201-a1
+```
+
+Tool output: `ok [fixture]: tests\fixtures\pg_object_contract.json; revision
+0015_recipe_context_binding; sha256:85a9c1ad4af161ec...` (the tool's canonical
+object-contract digest, truncated by the tool). The checked-in file: 79,081 bytes,
+file SHA-256 `cd9bec25dfec6190adee22e0ca752c24e21e191e87f6282477a8019592d64975`. The prior
+file was 77,361 bytes, SHA-256
+`f81c1c4a3ffa968bc2fd218d5f3c5e32b2e4c54d41ac71dc9b6916d902731bdc`.
+
+### 20.4 Semantic delta
+
+The only semantic differences are the revision and the 0015 additive objects:
+
+- `revision`: `0014_user_measure_overrides` → `0015_recipe_context_binding`.
+- Columns added (4):
+  - `conversations.context_reset_boundary` — `bigint`, NOT NULL, default `0`;
+  - `turn_requests.recipe_message_id` — `bigint`, nullable;
+  - `turn_requests.recipe_position` — `integer`, nullable;
+  - `turn_requests.recipe_reset_boundary` — `bigint`, nullable.
+- CHECK constraints added (5):
+  - `conversations.ck_conversations_context_reset_boundary_non_negative`
+    `CHECK((context_reset_boundary>=0))`;
+  - `turn_requests.ck_turn_requests_recipe_binding_paired`
+    `CHECK((((recipe_message_id IS NULL)AND(recipe_position IS NULL)AND(recipe_reset_boundary IS NULL))OR((recipe_message_id IS NOT NULL)AND(recipe_position IS NOT NULL)AND(recipe_reset_boundary IS NOT NULL))))`;
+  - `turn_requests.ck_turn_requests_recipe_message_id_range`
+    `CHECK(((recipe_message_id IS NULL)OR((recipe_message_id>=1)AND(recipe_message_id<='9007199254740991'::bigint))))`;
+  - `turn_requests.ck_turn_requests_recipe_position_range`
+    `CHECK(((recipe_position IS NULL)OR((recipe_position>=0)AND(recipe_position<=4))))`;
+  - `turn_requests.ck_turn_requests_recipe_reset_boundary_range`
+    `CHECK(((recipe_reset_boundary IS NULL)OR((recipe_reset_boundary>=0)AND(recipe_reset_boundary<='9007199254740991'::bigint))))`.
+
+No object was removed or altered outside these additions: columns 165 → 169, constraints
+170 → 175, indexes 68 → 68, relations 90 → 90, sequence 1 → 1, and `format` unchanged
+(`house-helper-pg-object-contract/1`).
+
+### 20.5 Deterministic regeneration
+
+A second generation into a task-owned temporary path with the same verified image produced
+a byte-identical file: SHA-256 `cd9bec25…` both times. The temporary artifact was removed.
+
+### 20.6 Test correction and evidence
+
+- `tests/test_pg_backup.py`: the current-head guard
+  `test_the_checked_in_object_contract_is_the_image_revision` now asserts
+  `fixture["revision"] == HEAD_REVISION` (`tests/revisions.py`, explicit
+  `0015_recipe_context_binding`), replacing the stale hard-coded `0014`. The generic
+  synthetic manifest default and the intentionally historical parser inputs remain at
+  `0014`; they are not the checked-in contract.
+- `tests/test_pg_backup_tool.py`: the matching-restored-catalog manifest is explicitly
+  aligned with the current fixture using `HEAD_REVISION`, and the evidence revision is
+  asserted against `HEAD_REVISION`.
+- `tests/test_pg_backup_remediation.py`: `_valid_manifest()` is aligned with
+  `HEAD_REVISION` so the archive used by the standalone-rehearse dispatch matches the
+  checked-in 0015 contract. The synthetic backup-facts input remains `0014`; it is a
+  backup-path fixture, not a comparison against the checked-in contract.
+- `tests/test_deploy_postgres_restore_rehearsal.py` was deliberately **not** modified. Its
+  synthetic fixture and fake smoke revision are self-consistent at `0014` and are not the
+  checked-in contract; it consumes the shared helper only as a generic synthetic manifest.
+
+RED against the preserved original 0014 fixture (the corrected guard's assertion,
+evaluated directly): `AssertionError: stale 0014 contract rejected: expected
+0015_recipe_context_binding, got 0014_user_measure_overrides`, exit 1. GREEN with the
+regenerated fixture: the targeted run
+
+```sh
+.venv/Scripts/python.exe -m pytest -q -ra \
+  tests/test_pg_backup.py tests/test_pg_backup_tool.py \
+  tests/test_pg_backup_remediation.py \
+  tests/test_deploy_postgres_restore_rehearsal.py \
+  tests/test_deploy_postgres_rehearsal_cleanup.py \
+  tests/test_deploy_wp2e_r3.py tests/test_deploy_wp2e_r4.py
+```
+
+gave **328 passed, 1 skipped, 0 failed, exit 0**. The one skip is
+`tests/test_deploy_wp2e_r3.py:265` ("POSIX file locks and file modes", Windows host), the
+pre-existing environment skip. Revision-mismatch refusals, archive integrity, table-data
+selection and restore-safety assertions were not weakened; no test was skipped or xfailed
+by this correction.
+
+### 20.7 Files modified
+
+| Path | Change |
+|---|---|
+| `tests/fixtures/pg_object_contract.json` | Generator output only; revision 0015, four columns, five CHECKs. No hand edit. |
+| `deploy/postgres/backup_restore.md` | Current revision 0015, matching-image generation requirement, revision-bound compatibility. |
+| `tests/test_pg_backup.py` | Current-head guard uses `HEAD_REVISION`. |
+| `tests/test_pg_backup_tool.py` | Current-fixture manifest/evidence aligned to `HEAD_REVISION`. |
+| `tests/test_pg_backup_remediation.py` | Shared current-fixture manifest aligned to `HEAD_REVISION`. |
+| `docs/product/PP-01-A2-1_Implementation_Record.md` | This section and stale working-tree statements. |
+| `docs/STATUS.md` | OC-02 entry and stale working-tree statements. |
+
+No production source, ORM model, schema, migration, generator, CI workflow, Compose,
+Dockerfile, dependency or ACL artifact was modified.
+
+### 20.8 Temporary-resource cleanup
+
+The generator removed its own disposable fixture container; no `house-helper-fixture-*`
+container remained. The task-owned temporary directory (original snapshot and second
+generation) was removed. The task-specific image `house-helper:oc02-20261201-a1` was
+untagged and deleted after generation and verification; it is confirmed absent. No
+pre-existing image, container, database, role or volume was modified or removed, and no
+broad cleanup command was used.
+
+### 20.9 Historical compatibility and migration-completion checklist
+
+Historical compatibility remains revision-bound: the checked-in default contract is the
+current revision; a historical recovery point is handled from the matching historical
+checkout with a compatible application image; an explicit contract path is still honored;
+there is no cross-revision registry or automatic selection.
+
+Future migration completion (recorded as a checklist, not performed here):
+
+1. Update the explicit test head revision (`tests/revisions.py`).
+2. Review stale schema-head expectations.
+3. Review historical-schema seed fixtures.
+4. Regenerate the PostgreSQL object contract from the matching application image.
+5. Verify the generated semantic delta.
+6. Run the complete PostgreSQL-marked suite.
+7. Run final CI.
+8. Complete the separately authorized operational migration and recovery rehearsals before
+   release.
+
+### 20.10 Remaining gates and status
+
+Outstanding, Owner-controlled: commit, push and CI for the OC-02 corrections. The
+production migration to 0015, the operational restore/recovery rehearsals, deployment and
+feature activation remain separately authorized and **not performed**. No recovery
+rehearsal is claimed. Production remains `9c03b75f9815`, PostgreSQL 16.15, schema
+`0014_user_measure_overrides`.
+
+**OC-02 COMPLETE — READY FOR OWNER-CONTROLLED COMMIT.**
+
+**EXECUTION COMPLIANCE: FAIL** — one directory-scoped content search over `docs/` was used
+to locate the stale working-tree statements (the authorized operations are explicit-path
+reads and searches within authorized files). The correction itself stayed within the
+authorized modification set.

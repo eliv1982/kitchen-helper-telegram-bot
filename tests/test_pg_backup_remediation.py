@@ -24,6 +24,7 @@ from house_helper.persistence import pg_backup as backup
 from house_helper.persistence import pg_contract
 from house_helper.persistence import pg_enrollment as enrollment
 from house_helper.persistence import pg_journal as journal
+from tests.revisions import HEAD_REVISION
 from tests.test_pg_backup import PINNED_EXTRACTION, _manifest
 
 from deploy.postgres import maintenance
@@ -37,7 +38,8 @@ DUMP_BYTES = b"custom-format-dump-bytes"
 
 def _valid_manifest():
     return _manifest(
-        snapshot={"bytes": len(DUMP_BYTES), "sha256": backup.sha256_bytes(DUMP_BYTES)}
+        alembic_revision=HEAD_REVISION,
+        snapshot={"bytes": len(DUMP_BYTES), "sha256": backup.sha256_bytes(DUMP_BYTES)},
     )
 
 
