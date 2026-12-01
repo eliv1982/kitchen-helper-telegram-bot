@@ -238,5 +238,5 @@ def test_the_greeting_is_presentation_and_not_a_stored_message():
     # render_shell draws the shell from flags only; it has no database, conversation or
     # message to write. The greeting exists in the markup, not in anyone's history.
     parameters = list(inspect.signature(ui.render_shell).parameters)
-    assert parameters == ["telegram", "email", "max_length", "structured_recipes"]
+    assert parameters == ["telegram", "email", "max_length", "structured_recipes", "recipe_reader"]
     assert LOGIN_LEAD in ui.render_shell(telegram=False, email=True)

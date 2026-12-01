@@ -7,4 +7,4 @@ tests/deploy_support.make_head_database is the single SQLite "head" fixture; thi
 lets the application fixtures name the same revision without importing the deploy kit.
 """
 
-HEAD_REVISION = "0014_user_measure_overrides"
+HEAD_REVISION = "0015_recipe_context_binding"

@@ -25,6 +25,7 @@ from house_helper.core.backend import (
     BackendReply,
 )
 from house_helper.core.limits import MAX_HISTORY_MESSAGES
+from house_helper.persistence import conversations as cv
 from house_helper.persistence import turns
 from house_helper.persistence.models import Message
 from house_helper.web.diagnostics import ApiError
@@ -166,13 +167,10 @@ async def test_a_reset_marker_cuts_the_context_there(tmp_path):
         conversation = await chat.create()
         await chat.send(conversation, "до", "k-1")
         with chat.base.factory() as db, db.begin():
-            db.add(
-                Message(
-                    conversation_id=UUID(conversation),
-                    role="system_note",
-                    content="context reset",
-                    created_at=chat.clock(),
-                )
+            # The supported reset operation (PP-01-A2-1, A2-LOCK-09). A raw system_note
+            # would not advance the durable context boundary, so it would cut nothing.
+            cv.advance_context_reset(
+                db, chat.user_id, UUID(conversation), clock=chat.clock
             )
 
         await chat.send(conversation, "после", "k-2")

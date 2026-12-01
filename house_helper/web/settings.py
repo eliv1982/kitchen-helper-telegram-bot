@@ -70,6 +70,16 @@ protocol blocks to its answers and the page offers one Save control for each rec
 Starting with the wording unchanged is the whole point: the switch only adds a
 formatting addition to the shared prompt and a parser in front of the rendering.
 
+The Adaptive Recipe Reader's durable recipe context (PP-01-A2-1) is a separate switch,
+independent of the one above and off unless it is set:
+
+  HOUSE_HELPER_RECIPE_READER        1/true/on/yes enable it; 0/false/off/no (or empty)
+                                    keep it off. Anything else refuses to start.
+
+Off, the server refuses a *new* recipe-bound request; ordinary chat, structured recipe
+generation and the retry, recovery and replay of already accepted bound requests keep
+working. Disabling it never clears or rebinds an accepted request.
+
 The public URL is configuration, never read from a request: the redirect URI the
 provider is given, the address in a mailed link, the Origin accepted on logout and
 the cookie attributes all derive from it, so a forged Host header changes none of
@@ -123,6 +133,7 @@ EMAIL_FROM_ENV = "HOUSE_HELPER_EMAIL_FROM"
 TELEGRAM_BOT_TOKEN_ENV = "HOUSE_HELPER_TELEGRAM_BOT_TOKEN"
 TELEGRAM_BOT_USERNAME_ENV = "HOUSE_HELPER_TELEGRAM_BOT_USERNAME"
 STRUCTURED_RECIPES_ENV = "HOUSE_HELPER_STRUCTURED_RECIPES"
+RECIPE_READER_ENV = "HOUSE_HELPER_RECIPE_READER"
 
 TELEGRAM_CALLBACK_PATH = "/auth/telegram/callback"
 
@@ -401,6 +412,11 @@ class WebSettings:
     # validation (see the module docstring): the same safe default for every constructor,
     # including one built by hand.
     structured_recipes: bool = False
+    # PP-01-A2-1 durable recipe context (the Reader's backend). Independent of
+    # structured_recipes and off by default: with it off, a new bound request is refused,
+    # while ordinary chat, structured generation and the recovery/replay of already
+    # accepted bound requests are unchanged.
+    recipe_reader: bool = False
 
     @property
     def session(self) -> Optional[SessionSettings]:
@@ -574,6 +590,23 @@ def load_structured_recipes(env: Optional[Mapping[str, str]] = None) -> bool:
     )
 
 
+def load_recipe_reader(env: Optional[Mapping[str, str]] = None) -> bool:
+    """The PP-01-A2-1 recipe-context switch from `env` (os.environ by default). Off when
+    the variable is unset or empty. It is a separate control from STRUCTURED_RECIPES;
+    anything but the documented words is a WebConfigError."""
+    source = os.environ if env is None else env
+    raw = source.get(RECIPE_READER_ENV)
+    value = "" if raw is None else raw.strip().lower()
+    if value in _TRUE_VALUES:
+        return True
+    if value in _FALSE_VALUES:
+        return False
+    raise WebConfigError(
+        f"{RECIPE_READER_ENV} must be one of 1, true, on, yes (enable) or "
+        "0, false, off, no (disable)"
+    )
+
+
 def load_web_settings(env: Optional[Mapping[str, str]] = None) -> WebSettings:
     """Settings from `env` (os.environ by default). Raises WebConfigError."""
     source = os.environ if env is None else env
@@ -584,4 +617,5 @@ def load_web_settings(env: Optional[Mapping[str, str]] = None) -> WebSettings:
         provider=load_provider_settings(source),
         telegram_bot=load_bot_settings(source),
         structured_recipes=load_structured_recipes(source),
+        recipe_reader=load_recipe_reader(source),
     )

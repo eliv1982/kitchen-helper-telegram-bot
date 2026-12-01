@@ -100,7 +100,13 @@ from house_helper.persistence.identifiers import (
     normalize_identity,
     validate_idempotency_key,
 )
-from house_helper.persistence.sqlchecks import EmailSubjectNormalized, PrintableAscii, WithinRetention
+from house_helper.persistence.sqlchecks import (
+    EmailSubjectNormalized,
+    IntegerRange,
+    NonNegativeInteger,
+    PrintableAscii,
+    WithinRetention,
+)
 
 MESSAGE_RETENTION_DAYS = RETENTION_DAYS
 MESSAGE_RETENTION = RETENTION
@@ -124,6 +130,14 @@ LEGACY_RECIPE_INDEX = -1
 # the chat core (the administrative commands import this module and must not load it).
 # tests/test_persistence_schema.py pins the two values together.
 MAX_RECIPES_PER_MESSAGE = 5
+
+# PP-01-A2-1 durable recipe context. The three fields are all NULL or all present; the
+# ranges are the approved ones (KHD-63). The bound message id is stored as a plain
+# value, never a foreign key: the binding must not block the retention or deletion of
+# the message it names. MAX_RECIPE_MESSAGE_ID is the largest integer a JavaScript
+# client can carry without losing precision (2**53 - 1).
+MAX_RECIPE_MESSAGE_ID = 9007199254740991
+MAX_RECIPE_POSITION = MAX_RECIPES_PER_MESSAGE - 1  # zero-based: 0..4
 
 # The longest personal note of a favourite, in characters (code points).
 MAX_FAVORITE_NOTES_LENGTH = 2_000
@@ -723,13 +737,43 @@ class Conversation(Base):
     to itself, neither reorders the list nor counts as activity."""
 
     __tablename__ = "conversations"
-    __table_args__ = (sa.Index(None, "user_id", "updated_at"), _max_length("title", 200))
+    # context_reset_boundary has a server default and no Python default; do not ask for it
+    # in the INSERT's RETURNING clause, so a conversation can still be written to a schema
+    # older than 0015 (the migration tests do that). This mirrors User.
+    __mapper_args__ = {"eager_defaults": False}
+    __table_args__ = (
+        sa.Index(None, "user_id", "updated_at"),
+        _max_length("title", 200),
+        # PP-01-A2-1 (A2-LOCK-09): the durable reset boundary is never negative, and on
+        # SQLite it must be stored as an INTEGER (a fractional REAL would pass the
+        # comparison). No upper bound: the column has the message-id width, not the
+        # narrower JavaScript transport domain.
+        sa.CheckConstraint(
+            NonNegativeInteger("context_reset_boundary"),
+            name="context_reset_boundary_non_negative",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(sa.ForeignKey("users.id", ondelete="CASCADE"))
     title: Mapped[Optional[str]] = mapped_column(sa.String(200))
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+    # PP-01-A2-1 (A2-LOCK-09): the latest effective context-reset cutoff of this
+    # conversation, as a message id; 0 means no known reset. It is monotonic for the
+    # conversation's lifetime and is advanced only by conversations.advance_context_reset,
+    # under the conversation lock, in the same transaction that writes the reset note. A
+    # note that expires or is purged never lowers it, so authorization cannot revive. It
+    # is a plain value, not a foreign key, so retention and deletion are not blocked, and
+    # it goes with the conversation when that is deleted. The database supplies 0 (no
+    # Python default: an INSERT that does not name the column lets the default apply), and
+    # it is deferred so an ordinary load still works against a schema older than 0015 (the
+    # migration tests). It has the width of a message id; only the A2 transport, which must
+    # stay inside the JavaScript safe-integer range, refuses a boundary above
+    # MAX_RECIPE_MESSAGE_ID (see persistence.turns).
+    context_reset_boundary: Mapped[int] = mapped_column(
+        _BIGINT_ID, server_default=sa.text("0"), deferred=True
+    )
 
     user: Mapped[User] = relationship(back_populates="conversations")
     messages: Mapped[list["Message"]] = relationship(
@@ -972,6 +1016,29 @@ class TurnRequest(Base):
             "finished_at IS NULL OR status IN ('completed', 'failed', 'cancelled')",
             name="finished_only_when_terminal",
         ),
+        # PP-01-A2-1: a durable recipe binding is all NULL or all present, in its
+        # approved ranges. The pairing rule is one row-level CHECK; the ranges are one
+        # per column, and NULL passes each of them. On SQLite each range rule also
+        # requires the INTEGER storage class, so a fractional REAL cannot pass a range.
+        sa.CheckConstraint(
+            IntegerRange("recipe_message_id", 1, MAX_RECIPE_MESSAGE_ID),
+            name="recipe_message_id_range",
+        ),
+        sa.CheckConstraint(
+            IntegerRange("recipe_position", 0, MAX_RECIPE_POSITION),
+            name="recipe_position_range",
+        ),
+        sa.CheckConstraint(
+            IntegerRange("recipe_reset_boundary", 0, MAX_RECIPE_MESSAGE_ID),
+            name="recipe_reset_boundary_range",
+        ),
+        sa.CheckConstraint(
+            "(recipe_message_id IS NULL AND recipe_position IS NULL "
+            "AND recipe_reset_boundary IS NULL) OR "
+            "(recipe_message_id IS NOT NULL AND recipe_position IS NOT NULL "
+            "AND recipe_reset_boundary IS NOT NULL)",
+            name="recipe_binding_paired",
+        ),
         sa.CheckConstraint("expires_at > created_at", name="expires_after_created"),
         sa.CheckConstraint(WithinRetention("created_at", "expires_at"), name="expires_within_retention"),
     )
@@ -1011,6 +1078,17 @@ class TurnRequest(Base):
         server_default=MessageRole.ASSISTANT.value,
     )
     expires_at: Mapped[datetime] = mapped_column(default=_expires_after_retention)
+    # PP-01-A2-1 durable recipe context: the selected (message_id, position) and the
+    # reset boundary in force when the request was accepted (0 = none). All three are
+    # NULL for an ordinary request. They are immutable once written; the ORM guard
+    # refuses a change and the CHECKs enforce pairing and range for any writer.
+    recipe_message_id: Mapped[Optional[int]] = mapped_column(
+        sa.BigInteger().with_variant(sa.Integer(), "sqlite")
+    )
+    recipe_position: Mapped[Optional[int]] = mapped_column(sa.Integer)
+    recipe_reset_boundary: Mapped[Optional[int]] = mapped_column(
+        sa.BigInteger().with_variant(sa.Integer(), "sqlite")
+    )
 
     conversation: Mapped[Conversation] = relationship(back_populates="turn_requests")
     # Read-only: the ids (and the foreign keys above) are the source of truth,
@@ -1706,8 +1784,33 @@ def _guard_message(mapper: Any, connection: Any, target: Any) -> None:
     _guard_retention_on_update(mapper, connection, target)
 
 
+def _check_recipe_binding(target: Any) -> None:
+    """ValueError unless the three recipe fields are all NULL or all present and in range.
+
+    The database CHECKs say the same; this runs first on the ORM path so that a caller
+    gets a plain ValueError. It is not a rule the database cannot express; it exists so
+    the application never depends on a database error to keep the invariant."""
+    values = (
+        target.recipe_message_id,
+        target.recipe_position,
+        target.recipe_reset_boundary,
+    )
+    present = [value is not None for value in values]
+    if any(present) and not all(present):
+        raise ValueError("a recipe binding is all NULL or all present")
+    if target.recipe_message_id is not None:
+        for name, value, low, high in (
+            ("recipe_message_id", target.recipe_message_id, 1, MAX_RECIPE_MESSAGE_ID),
+            ("recipe_position", target.recipe_position, 0, MAX_RECIPE_POSITION),
+            ("recipe_reset_boundary", target.recipe_reset_boundary, 0, MAX_RECIPE_MESSAGE_ID),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+                raise ValueError(f"{name} is out of range")
+
+
 def _guard_turn_request_on_insert(mapper: Any, connection: Any, target: Any) -> None:
     validate_idempotency_key(target.idempotency_key)
+    _check_recipe_binding(target)
     _guard_retention_on_insert(mapper, connection, target)
 
 
@@ -1718,6 +1821,10 @@ def _guard_turn_request_on_update(mapper: Any, connection: Any, target: Any) -> 
         "idempotency_key",
         "request_fingerprint",
         "user_message_id",
+        # PP-01-A2-1: an accepted binding and its reset boundary are immutable.
+        "recipe_message_id",
+        "recipe_position",
+        "recipe_reset_boundary",
     )
     _guard_retention_on_update(mapper, connection, target)
 

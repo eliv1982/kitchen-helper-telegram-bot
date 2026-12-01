@@ -45,6 +45,16 @@ class BackendEmptyResponseError(BackendError):
     """The provider answered, but the response is missing, empty or unusable."""
 
 
+class BackendContextLimitError(BackendError):
+    """The provider refused the request because the input is over its context limit.
+
+    Raised only for a *confirmed*, structured context-limit refusal (PP-01-A2-1). The
+    web backend sets it from the provider's own machine-readable error code on a 400,
+    never from prose and never from every 400: an unknown failure stays a plain
+    BackendError. A bound execution treats it as a deterministic, non-retryable refusal;
+    anything else keeps its existing retry behaviour."""
+
+
 @dataclass(frozen=True)
 class BackendReply:
     """What a backend returns for one request.

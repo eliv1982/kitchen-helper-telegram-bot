@@ -48,6 +48,17 @@ the Telegram bot's: 400 invalid_idempotency_key) is required, and the body is
          error, and sending again with the SAME key tries again. A failed message does
          not become part of what the assistant is shown later.
 
+Recipe-bound request (PP-01-A2-1). The body may add "recipe": {"message_id", "position"}
+naming one stored structured recipe of this conversation, and "consent":
+{"message_id", "position", "reset_boundary"} for a recipe whose message predates the
+current context-reset boundary. A bound request must use an Idempotency-Key with the
+reserved "recipe-" prefix; a retry may omit the recipe and is recovered from the stored
+binding. The answer shape is the ordinary one. The recipe-specific errors are
+recipe_not_found, recipe_reference_required, recipe_bound_key_required,
+recipe_binding_conflict, recipe_consent_required (with reset_boundary),
+recipe_consent_stale (with reset_boundary), recipe_authorization_expired,
+recipe_source_unavailable, recipe_context_limit and recipe_reader_disabled.
+
 Structured recipes. An assistant answer may carry validated recipes (the protocol of
 house_helper.core.recipes, when the owner has switched it on). The history and the turn
 answer name each of them as `"recipes": [{"position": 0, "title": "..."}]` on the
@@ -94,7 +105,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.requests import ClientDisconnect
 
 from house_helper.core.limits import MAX_INPUT_LENGTH
-from house_helper.persistence import attachments, conversations, message_recipes
+from house_helper.persistence import attachments, conversations, message_recipes, turns
 from house_helper.persistence.authn import AuthenticatedSession
 from house_helper.persistence.conversations import ConversationNotFound, MessageView
 from house_helper.persistence.identifiers import TELEGRAM_UPDATE_KEY_PREFIX, validate_idempotency_key
@@ -320,10 +331,80 @@ def clean_message_text(raw: str) -> str:
     return text
 
 
+# PP-01-A2-1: a bound request names one stored recipe by (message_id, position). The
+# largest id a JavaScript client carries without losing precision is 2**53 - 1.
+MAX_SAFE_RECIPE_INT = 9007199254740991
+MAX_RECIPE_POSITION = 4
+
+
+def _recipe_int(value: Any, *, low: int, high: int) -> int:
+    """A JSON integer in [low, high]. Booleans are rejected although Python's bool is an
+    int; floats, strings and out-of-range values are rejected too."""
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise ApiError("invalid_request", category="RecipeField")
+    return value
+
+
+def _recipe_binding(document: dict) -> Optional[turns.RecipeBinding]:
+    if "recipe" not in document:
+        return None
+    raw = document["recipe"]
+    if not isinstance(raw, dict) or set(raw) != {"message_id", "position"}:
+        raise ApiError("invalid_request", category="RecipeBinding")
+    return turns.RecipeBinding(
+        message_id=_recipe_int(raw["message_id"], low=1, high=MAX_SAFE_RECIPE_INT),
+        position=_recipe_int(raw["position"], low=0, high=MAX_RECIPE_POSITION),
+    )
+
+
+def _recipe_consent(
+    document: dict, binding: Optional[turns.RecipeBinding]
+) -> Optional[turns.RecipeConsent]:
+    if "consent" not in document:
+        return None
+    raw = document["consent"]
+    if binding is None:
+        raise ApiError("invalid_request", category="ConsentWithoutRecipe")
+    if not isinstance(raw, dict) or set(raw) != {"message_id", "position", "reset_boundary"}:
+        raise ApiError("invalid_request", category="RecipeConsent")
+    consent = turns.RecipeConsent(
+        message_id=_recipe_int(raw["message_id"], low=1, high=MAX_SAFE_RECIPE_INT),
+        position=_recipe_int(raw["position"], low=0, high=MAX_RECIPE_POSITION),
+        reset_boundary=_recipe_int(raw["reset_boundary"], low=0, high=MAX_SAFE_RECIPE_INT),
+    )
+    # The consent must name the very recipe the request references; a confirmation for
+    # another recipe authorizes nothing.
+    if consent.message_id != binding.message_id or consent.position != binding.position:
+        raise ApiError("invalid_request", category="ConsentMismatch")
+    return consent
+
+
 def _message_text(document: dict) -> str:
+    """The text of an ordinary message: exactly {"text": "..."} (the pre-A2-1 shape).
+
+    Kept as the narrow validator the page/shell parity tests call; the send route uses
+    _message_document, which also accepts the optional recipe fields."""
     if set(document) != {"text"} or not isinstance(document["text"], str):
         raise ApiError("invalid_request", category="UnexpectedFields")
     return clean_message_text(document["text"])
+
+
+def _message_document(
+    document: dict,
+) -> tuple[str, Optional[turns.RecipeBinding], Optional[turns.RecipeConsent]]:
+    """The message text and its optional recipe reference and consent.
+
+    Ordinary submissions keep the exact shape {"text": "..."}. A bound submission may add
+    "recipe": {"message_id", "position"} and, for a pre-reset recipe, "consent":
+    {"message_id", "position", "reset_boundary"}. Anything else is invalid_request."""
+    if "text" not in document or set(document) - {"text", "recipe", "consent"}:
+        raise ApiError("invalid_request", category="UnexpectedFields")
+    if not isinstance(document["text"], str):
+        raise ApiError("invalid_request", category="UnexpectedFields")
+    text = clean_message_text(document["text"])
+    binding = _recipe_binding(document)
+    consent = _recipe_consent(document, binding)
+    return text, binding, consent
 
 
 # --- writing a response --------------------------------------------------------------
@@ -356,6 +437,16 @@ def _recipe_json(
     return {"position": recipe.position, "title": recipe.title}
 
 
+# PP-01-A2-1: a terminal recipe refusal stores an internal reason in
+# turn_requests.error_code; the history answers with the public code the page knows,
+# so a reload keeps the meaningful message (and can suppress a same-key retry).
+_REFUSAL_PUBLIC_CODES = {
+    turns.REFUSAL_AUTHORIZATION: "recipe_authorization_expired",
+    turns.REFUSAL_SOURCE: "recipe_source_unavailable",
+    turns.REFUSAL_CONTEXT_LIMIT: "recipe_context_limit",
+}
+
+
 def _message_json(
     view: MessageView,
     recipes: tuple[message_recipes.RecipeSummary, ...] = (),
@@ -370,7 +461,7 @@ def _message_json(
     if view.idempotency_key is not None:
         body["idempotency_key"] = view.idempotency_key
     if view.error_code is not None:
-        body["error_code"] = view.error_code
+        body["error_code"] = _REFUSAL_PUBLIC_CODES.get(view.error_code, view.error_code)
     if view.attachment is not None:
         body["attachments"] = [_attachment_json(view.attachment)]
     if recipes:
@@ -618,7 +709,7 @@ async def send_message(
     wanted = _conversation_id(conversation_id)
     document = await _read_json_object(request)
     key = _idempotency_key(request)
-    text = _message_text(document)
+    text, recipe, consent = _message_document(document)
 
     result = await runner.submit(
         user_id=current.user_id,
@@ -627,6 +718,8 @@ async def send_message(
         text=text,
         correlation_id=request.state.correlation_id,
         route=request.state.route,
+        recipe=recipe,
+        consent=consent,
     )
     if result.replayed:
         return JSONResponse(

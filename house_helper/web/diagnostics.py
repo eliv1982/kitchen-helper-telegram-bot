@@ -96,6 +96,41 @@ CATALOGUE: dict[str, ErrorSpec] = {
     "message_not_found": _spec(404, "Этот ответ не найден: возможно, он уже удален."),
     "favorite_not_found": _spec(404, "Этого рецепта нет в избранном."),
     "recipe_not_found": _spec(404, "В этом ответе нет такого рецепта."),
+    # PP-01-A2-1: the durable recipe context of a message.
+    "recipe_reference_required": _spec(
+        400,
+        "Для вопроса по рецепту нужна ссылка на рецепт. Обновите страницу и попробуйте еще раз.",
+    ),
+    "recipe_bound_key_required": _spec(
+        400,
+        "Не удалось отправить вопрос по рецепту: нужен ключ запроса для рецепта. Обновите страницу и попробуйте еще раз.",
+    ),
+    "recipe_binding_conflict": _spec(
+        409, "Этот ключ запроса уже связан с другим рецептом. Отправьте вопрос заново."
+    ),
+    "recipe_consent_required": _spec(
+        409, "Этот рецепт был до сброса контекста. Подтвердите, что хотите использовать его в этом вопросе."
+    ),
+    "recipe_consent_stale": _spec(
+        409, "Контекст диалога изменился. Подтвердите использование рецепта заново."
+    ),
+    "recipe_authorization_expired": _spec(
+        409, "Контекст диалога был сброшен после этого вопроса. Отправьте вопрос заново."
+    ),
+    "recipe_source_unavailable": _spec(
+        409, "Выбранный рецепт больше недоступен. Откройте его заново и задайте вопрос."
+    ),
+    "recipe_context_limit": _spec(
+        409,
+        "Ответ не помещается в контекст помощника вместе с рецептом. Сократите вопрос или выберите другой рецепт.",
+    ),
+    "recipe_reader_disabled": _spec(
+        409, "Вопросы по рецепту сейчас недоступны."
+    ),
+    "recipe_boundary_unrepresentable": _spec(
+        409,
+        "Контекст диалога слишком длинный для вопросов по рецепту. Начните новый диалог.",
+    ),
     "favorite_conflict": _spec(
         409, "Этот рецепт уже изменен. Обновите страницу и повторите."
     ),
@@ -197,6 +232,7 @@ class ApiError(Exception):
         category: Optional[str] = None,
         user_message_id: Optional[int] = None,
         context: Optional[dict[str, Any]] = None,
+        extra_body: Optional[dict[str, Any]] = None,
         **format_values: Any,
     ) -> None:
         super().__init__(code)
@@ -206,6 +242,9 @@ class ApiError(Exception):
         self.category = category
         self.user_message_id = user_message_id
         self.context = context or {}
+        # Server-made values the client needs for a specific code (the current reset
+        # boundary of a recipe-consent challenge). Never request or exception text.
+        self.extra_body = extra_body or {}
         self.format_values = format_values
         self.logged = False
 
@@ -230,6 +269,7 @@ def error_body(error: ApiError, correlation_id: str) -> dict[str, Any]:
         body["retry_after_seconds"] = retry_after
     if error.user_message_id is not None:
         body["user_message_id"] = error.user_message_id
+    body.update(error.extra_body)
     return body
 
 

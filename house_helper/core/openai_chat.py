@@ -36,6 +36,7 @@ from typing import Any, Optional
 
 from house_helper.core.backend import (
     BackendConnectionError,
+    BackendContextLimitError,
     BackendEmptyResponseError,
     BackendError,
     BackendRateLimitedError,
@@ -94,6 +95,21 @@ RECIPE_PROTOCOL_PROMPT = (
 # `param`, when they are plain identifiers ("insufficient_quota", "max_tokens"). They are
 # fixed words of the API, not text it echoes; anything else is left out.
 _IDENTIFIER = re.compile(r"[a-z0-9_.\-]{1,64}")
+
+# The provider's own machine-readable code for a request that exceeds the model's
+# context window. Only this code, on a 400, is a confirmed context-limit refusal.
+_CONTEXT_LIMIT_CODE = "context_length_exceeded"
+
+
+def _is_confirmed_context_limit(exc: BaseException) -> bool:
+    """True only for the provider's structured context-length refusal: HTTP 400 AND the
+    machine-readable code 'context_length_exceeded'. A 400 with any other code, or a
+    message that merely says the input is too long, is not proof, and is left as an
+    ordinary API error (PP-01-A2-1, A2-LOCK-05)."""
+    return (
+        getattr(exc, "status_code", None) == 400
+        and getattr(exc, "code", None) == _CONTEXT_LIMIT_CODE
+    )
 
 
 def to_openai_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -215,6 +231,8 @@ class StandaloneOpenAIBackend:
             raise BackendConnectionError("OpenAI could not be reached") from exc
         except APIError as exc:
             self._log_failure("API error", exc, label)
+            if _is_confirmed_context_limit(exc):
+                raise BackendContextLimitError("OpenAI context limit exceeded") from exc
             raise BackendError("OpenAI API error") from exc
 
         return self._reply_from(response, label, self._recipe_protocol)

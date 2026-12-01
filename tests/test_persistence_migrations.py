@@ -83,7 +83,8 @@ TELEGRAM_ACTIVE = "0011_telegram_active_selection"
 SHOPPING = "0012_shopping_lists"
 PROFILE = "0013_user_text_size"
 MEASURES = "0014_user_measure_overrides"
-HEAD = MEASURES
+RECIPE_CONTEXT = "0015_recipe_context_binding"
+HEAD = RECIPE_CONTEXT
 # The whole history, in the order it applies (HH-DB-01 CI-09 walks it one step at a time).
 CHAIN = (
     INITIAL,
@@ -100,6 +101,7 @@ CHAIN = (
     SHOPPING,
     PROFILE,
     MEASURES,
+    RECIPE_CONTEXT,
 )
 # alembic_version.version_num is VARCHAR(32); a longer identifier fails the upgrade on
 # PostgreSQL with SQLSTATE 22001 (character varying(32), value too long).
@@ -138,6 +140,7 @@ def test_the_history_is_one_line_with_one_head():
     assert too_long == []  # every id fits alembic_version.version_num (VARCHAR(32))
     assert [revision.revision for revision in script.walk_revisions()] == [
         HEAD,
+        MEASURES,
         PROFILE,
         SHOPPING,
         TELEGRAM_ACTIVE,
@@ -152,7 +155,8 @@ def test_the_history_is_one_line_with_one_head():
         PROVENANCE,
         INITIAL,
     ]
-    assert script.get_revision(HEAD).down_revision == PROFILE
+    assert script.get_revision(HEAD).down_revision == MEASURES
+    assert script.get_revision(MEASURES).down_revision == PROFILE
     assert script.get_revision(PROFILE).down_revision == SHOPPING
     assert script.get_revision(SHOPPING).down_revision == TELEGRAM_ACTIVE
     assert script.get_revision(TELEGRAM_ACTIVE).down_revision == RECIPES
@@ -313,7 +317,7 @@ def test_the_comparison_sees_the_constraints_it_is_meant_to_compare(empty_engine
     fingerprint = _fingerprint(empty_engine)
     turn_requests = fingerprint["turn_requests"]
 
-    assert len(turn_requests["checks"]) == 20
+    assert len(turn_requests["checks"]) == 24
     assert len(turn_requests["fks"]) == 3
     assert (
         "uq_turn_requests_conversation_id_idempotency_key",
@@ -363,6 +367,10 @@ def test_the_comparison_sees_the_storage_class_and_timestamp_rules(empty_engine)
 
     assert "typeof(email) IN ('text', 'null')" in email_rule
     assert "typeof(idempotency_key) IN ('text', 'null')" in key_rule
+    # A2-03: the three recipe binding ranges hold the INTEGER storage class on SQLite.
+    for column in ("recipe_message_id", "recipe_position", "recipe_reset_boundary"):
+        rule = dict(fingerprint["turn_requests"]["checks"])[f"ck_turn_requests_{column}_range"]
+        assert f"typeof({column}) = 'integer'" in rule, column
     for text in (retention, turn_retention):
         for column in ("created_at", "expires_at"):
             assert f"typeof({column}) = 'text'" in text
@@ -690,18 +698,20 @@ def _r3b2_database(engine) -> dict:
     return found
 
 
+# Columns added by migrations that some of these snapshot helpers compare across: a
+# snapshot taken before the revision cannot compare them (their own migration tests do),
+# and they may not exist on the older side at all. users gains 0013/0014's columns;
+# conversations gains 0015's durable reset boundary.
+_LATE_COLUMNS = {
+    "users": {"text_size", "measure_glass_ml", "measure_teaspoon_ml", "measure_tablespoon_ml"},
+    "conversations": {"context_reset_boundary"},
+}
+
+
 def _rows_of(engine, table: str, omit: tuple[str, ...] = ()) -> list:
     with engine.connect() as connection:
         result = connection.exec_driver_sql(f"SELECT * FROM {table}")
-        # The tests that use this compare a schema older than 0013 against itself after a
-        # later upgrade; users.text_size (0013) and the three measure columns (0014) are not
-        # theirs to compare (their own migration tests do that), and they may not exist on
-        # the older side at all.
-        names = set(omit) | (
-            {"text_size", "measure_glass_ml", "measure_teaspoon_ml", "measure_tablespoon_ml"}
-            if table == "users"
-            else set()
-        )
+        names = set(omit) | _LATE_COLUMNS.get(table, set())
         keep = [i for i, name in enumerate(result.keys()) if name not in names]
         return sorted(([row[i] for i in keep] for row in result.all()), key=repr)
 
@@ -1153,13 +1163,9 @@ def _snapshot_of(engine, tables) -> dict[str, list]:
         for table in sorted(tables):
             result = connection.exec_driver_sql(f"SELECT * FROM {table}")
             # See _rows_of: a snapshot of an older revision does not compare the columns
-            # 0013 and 0014 add (their own migration tests cover them), so the same rows
+            # later revisions add (their own migration tests cover them), so the same rows
             # stay equal after an upgrade that includes them.
-            names = set(result.keys()) - (
-                {"text_size", "measure_glass_ml", "measure_teaspoon_ml", "measure_tablespoon_ml"}
-                if table == "users"
-                else set()
-            )
+            names = set(result.keys()) - _LATE_COLUMNS.get(table, set())
             keep = [i for i, name in enumerate(result.keys()) if name in names]
             snapshot[table] = sorted(
                 ([row[i] for i in keep] for row in result.all()), key=repr
@@ -1295,6 +1301,171 @@ def test_downgrading_a_database_that_holds_rows_removes_them_with_their_tables(e
     assert _tables(empty_engine) == {"alembic_version"}
 
 
+# --- 0015's durable conversation boundary (PP-01-A2-1, A2-LOCK-09) -----------------
+#
+# Policy under test: conversations.context_reset_boundary is added NOT NULL with a 0
+# default and a non-negative CHECK, and every existing conversation is backfilled from the
+# greatest SYSTEM_NOTE id still physically present for it (expired-but-not-yet-purged
+# evidence counts). A conversation with no surviving reset note keeps 0; a note already
+# deleted cannot be reconstructed. Downgrade removes the column and restores the 0014
+# schema; a re-upgrade backfills again from the same surviving evidence.
+
+YEAR = timedelta(days=365)
+
+
+def _seed_0014_with_resets(engine) -> dict:
+    upgrade_database(engine, MEASURES)
+    with create_session_factory(engine)() as db, db.begin():
+        elena = new_user(db, display_name="Elena")
+        plain = new_conversation(db, elena)  # no surviving reset note
+        one = new_conversation(db, elena)  # one note, already expired but still present
+        one_note = new_message(
+            db,
+            one,
+            role="system_note",
+            content="reset",
+            created_at=CREATED,
+            expires_at=CREATED + timedelta(hours=1),
+        )
+        two = new_conversation(db, elena)  # two notes: the greatest id is the boundary
+        new_message(
+            db, two, role="system_note", content="reset", created_at=CREATED, expires_at=CREATED + YEAR
+        )
+        second = new_message(
+            db,
+            two,
+            role="system_note",
+            content="reset again",
+            created_at=CREATED,
+            expires_at=CREATED + YEAR,
+        )
+    return {
+        "plain": plain.id,
+        "one": one.id,
+        "one_note": one_note.id,
+        "two": two.id,
+        "second": second.id,
+    }
+
+
+def _boundary(engine, conversation_id) -> int:
+    with engine.connect() as connection:
+        return connection.exec_driver_sql(
+            "SELECT context_reset_boundary FROM conversations WHERE id = ?",
+            (conversation_id.hex,),
+        ).scalar()
+
+
+def _conversation_columns(engine) -> dict:
+    return {column["name"]: column for column in sa.inspect(engine).get_columns("conversations")}
+
+
+def test_0015_upgrades_an_empty_0014_database_with_the_default_boundary(empty_engine):
+    upgrade_database(empty_engine, MEASURES)
+    upgrade_database(empty_engine, HEAD_REVISION)
+
+    columns = _conversation_columns(empty_engine)
+    assert columns["context_reset_boundary"]["nullable"] is False
+    assert "0" in str(columns["context_reset_boundary"]["default"])
+    with empty_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM conversations").scalar() == 0
+
+
+def test_0015_backfills_the_durable_boundary_from_surviving_notes_only(empty_engine):
+    found = _seed_0014_with_resets(empty_engine)
+    assert _version(empty_engine) == [MEASURES]
+
+    upgrade_database(empty_engine, HEAD_REVISION)
+
+    columns = _conversation_columns(empty_engine)
+    assert columns["context_reset_boundary"]["nullable"] is False and "0" in str(
+        columns["context_reset_boundary"]["default"]
+    )
+    assert "ck_conversations_context_reset_boundary_non_negative" in {
+        check["name"] for check in sa.inspect(empty_engine).get_check_constraints("conversations")
+    }
+    # No surviving note -> 0; one surviving (expired) note -> its id; two -> the greatest;
+    # and each conversation's boundary comes only from its own notes.
+    assert _boundary(empty_engine, found["plain"]) == 0
+    assert _boundary(empty_engine, found["one"]) == found["one_note"]
+    assert _boundary(empty_engine, found["two"]) == found["second"]
+    assert len({_boundary(empty_engine, found[key]) for key in ("plain", "one", "two")}) == 3
+
+
+def test_0015_downgrades_the_durable_boundary_and_re_upgrades_it(tmp_path):
+    migrated = create_db_engine(f"sqlite:///{tmp_path / 'migrated.db'}")
+    pristine = create_db_engine(f"sqlite:///{tmp_path / 'pristine.db'}")
+    try:
+        found = _seed_0014_with_resets(migrated)
+        upgrade_database(pristine, MEASURES)
+        upgrade_database(migrated, HEAD_REVISION)
+
+        downgrade_database(migrated, MEASURES)
+
+        assert _version(migrated) == [MEASURES]
+        assert "context_reset_boundary" not in _conversation_columns(migrated)
+        assert _fingerprint(migrated) == _fingerprint(pristine)  # the 0014 schema, exactly
+        with migrated.connect() as connection:  # the rows (notes included) survive
+            assert connection.exec_driver_sql("SELECT count(*) FROM messages").scalar() == 3
+
+        upgrade_database(migrated, HEAD_REVISION)
+        assert _boundary(migrated, found["one"]) == found["one_note"]
+        assert _boundary(migrated, found["two"]) == found["second"]
+        assert _boundary(migrated, found["plain"]) == 0
+    finally:
+        migrated.dispose()
+        pristine.dispose()
+
+
+def test_the_durable_boundary_cannot_be_negative(empty_engine):
+    upgrade_database(empty_engine, HEAD_REVISION)
+    with create_session_factory(empty_engine)() as db, db.begin():
+        new_conversation(db, new_user(db, display_name="Elena"))
+
+    with pytest.raises(sa.exc.IntegrityError, match="ck_conversations_context_reset_boundary_non_negative"):
+        with empty_engine.begin() as connection:
+            connection.exec_driver_sql("UPDATE conversations SET context_reset_boundary = -1")
+
+
+def test_the_durable_boundary_rejects_fractions_and_null_and_keeps_the_full_width(empty_engine):
+    # PP-01-A2-1-PG-01 §15.1: SQLite's INTEGER affinity does not guarantee the INTEGER
+    # storage class, so the CHECK also requires typeof(...) = 'integer' there. These are
+    # raw driver writes, so no ORM validation is in the path. The negative case is covered
+    # by the test above.
+    upgrade_database(empty_engine, HEAD_REVISION)
+    with create_session_factory(empty_engine)() as db, db.begin():
+        new_conversation(db, new_user(db, display_name="Elena"))
+
+    def write_boundary(value):
+        with empty_engine.begin() as connection:
+            connection.exec_driver_sql(
+                "UPDATE conversations SET context_reset_boundary = ?", (value,)
+            )
+
+    def stored_boundary():
+        with empty_engine.connect() as connection:
+            return connection.exec_driver_sql(
+                "SELECT context_reset_boundary FROM conversations"
+            ).scalar()
+
+    for fraction in (1.5, 0.5):
+        with pytest.raises(
+            sa.exc.IntegrityError, match="ck_conversations_context_reset_boundary_non_negative"
+        ):
+            write_boundary(fraction)
+
+    with pytest.raises(sa.exc.IntegrityError, match="NOT NULL"):
+        write_boundary(None)
+
+    # Zero and positive identifiers through the full message-id width are stored as
+    # integers and read back unchanged.
+    for accepted in (0, 42, 9007199254740991, 9223372036854775807):
+        write_boundary(accepted)
+        stored = stored_boundary()
+        assert stored == accepted
+        assert isinstance(stored, int) and not isinstance(stored, bool)
+
+
 # --- PostgreSQL, as far as it can be checked without a server ----------------------
 
 POSTGRESQL_URL = "postgresql://localhost/house_helper"  # never connected to
@@ -1327,6 +1498,8 @@ def _offline_sql(direction: str) -> str:
         command.downgrade(config, f"{SHOPPING}:{TELEGRAM_ACTIVE}", sql=True)
     elif direction == "down_from_shopping_to_recipes":
         command.downgrade(config, f"{SHOPPING}:{RECIPES}", sql=True)
+    elif direction == "down_from_measures":
+        command.downgrade(config, f"{MEASURES}:{PROFILE}", sql=True)
     elif direction == "down_from_head":
         command.downgrade(config, f"{HEAD}:{PROFILE}", sql=True)
     elif direction == "down_from_profile":

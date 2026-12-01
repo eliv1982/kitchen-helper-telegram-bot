@@ -865,6 +865,28 @@ scenario("only_the_last_failed_message_can_be_retried_and_an_unknown_code_is_a_g
   assert.deepEqual([second.canRetry, second.note], [true, Logic.CODE_MESSAGES.provider_timeout]);
 });
 
+scenario("a_terminal_recipe_refusal_keeps_its_reason_and_offers_no_same_key_retry", async () => {
+  // PP-01-A2-1 (A2-07): the server keeps a terminally refused bound request CANCELLED
+  // and reports the public code in the history. The page shows why, and the same key is
+  // not offered as a retry because it can never execute that request again.
+  const env = makeEnv().signedIn([conversation(CONV_A, 0)], {
+    [CONV_A]: historyBody(CONV_A, [
+      message(1, "user", "Вопрос по рецепту", {
+        status: "failed",
+        idempotency_key: "recipe-k",
+        error_code: "recipe_context_limit",
+      }),
+    ]),
+  });
+  await env.boot();
+  const [failed] = timeline(env);
+
+  assert.deepEqual(
+    [failed.status, failed.canRetry, failed.note],
+    ["failed", false, Logic.CODE_MESSAGES.recipe_context_limit]
+  );
+});
+
 scenario("an_older_identical_question_does_not_resolve_a_new_one", async () => {
   const env = makeEnv().signedIn([conversation(CONV_A, 0)], {
     [CONV_A]: historyBody(CONV_A, [message(1, "user", "Как варить борщ?"), message(2, "assistant", "Так.")]),

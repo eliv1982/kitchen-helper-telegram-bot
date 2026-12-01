@@ -130,7 +130,7 @@ _SHELL = f"""\
 <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
 <link rel="stylesheet" href="/static/app.css">
 </head>
-<body data-telegram="@TELEGRAM_FLAG@" data-email="@EMAIL_FLAG@" data-max-length="@MAX_LENGTH@" data-structured-recipes="@STRUCTURED_RECIPES_FLAG@">
+<body data-telegram="@TELEGRAM_FLAG@" data-email="@EMAIL_FLAG@" data-max-length="@MAX_LENGTH@" data-structured-recipes="@STRUCTURED_RECIPES_FLAG@" data-recipe-reader="@RECIPE_READER_FLAG@">
 <div id="announcer" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
 <div id="alerter" class="visually-hidden" role="alert" aria-atomic="true"></div>
 <noscript>
@@ -283,11 +283,13 @@ def render_shell(
     email: bool,
     max_length: int = MAX_INPUT_LENGTH,
     structured_recipes: bool = False,
+    recipe_reader: bool = False,
 ) -> str:
     """The shell for a deployment with these ways of signing in. The flags are the only
     thing that varies; each draws its own markup, or nothing. `structured_recipes` tells
-    the page whether to offer the per-recipe Save controls; it is a public feature flag
-    (no user data), and the gate on generation itself is the server's."""
+    the page whether to offer the per-recipe Save controls; `recipe_reader` tells it
+    whether the durable recipe context (PP-01-A2) is available. Both are public feature
+    flags (no user data), and every gate on what the server accepts is the server's."""
     if telegram and email:
         login = _TELEGRAM + _DIVIDER + _EMAIL
     elif telegram:
@@ -301,6 +303,7 @@ def render_shell(
         .replace("@EMAIL_FLAG@", "1" if email else "0")
         .replace("@MAX_LENGTH@", html.escape(str(int(max_length)), quote=True))
         .replace("@STRUCTURED_RECIPES_FLAG@", "1" if structured_recipes else "0")
+        .replace("@RECIPE_READER_FLAG@", "1" if recipe_reader else "0")
         .replace("@LOGIN@", login)
     )
 
@@ -321,6 +324,7 @@ def page(request: Request) -> Response:
             telegram=telegram,
             email=email,
             structured_recipes=request.app.state.settings.structured_recipes,
+            recipe_reader=request.app.state.settings.recipe_reader,
         ),
         media_type="text/html",
         headers=PAGE_HEADERS,

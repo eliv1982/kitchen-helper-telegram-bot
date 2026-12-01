@@ -60,7 +60,7 @@ Results are plain values, not ORM objects, so they can leave the worker thread.
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -69,6 +69,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from house_helper.core import title_unicode
 from house_helper.persistence import attachments as att
+from house_helper.persistence.base import RETENTION
 from house_helper.persistence.models import (
     Conversation,
     Message,
@@ -670,6 +671,96 @@ PHOTO_NOT_SHOWN = " [К этому сообщению было приложен�
 PHOTO_WITHOUT_CAPTION = "Человек прислал фото без подписи."
 
 
+class ResetNotAdvancing(ValueError):
+    """A reset whose candidate cutoff is not greater than the boundary already in force.
+
+    The supported operation never treats a non-advancing cutoff as a new reset: it raises
+    and rolls the whole reset (note and boundary together) back."""
+
+
+def current_reset_boundary(
+    session: OrmSession, conversation_id: UUID, *, now: Optional[datetime] = None
+) -> int:
+    """The conversation's durable context-reset boundary: conversations.context_reset_boundary.
+
+    Zero means no known reset. Context filtering excludes every message with an id at or
+    before it. The value is monotonic and is advanced only by advance_context_reset, under
+    the conversation lock. It does not depend on a reset note still existing: a note that
+    expires or is purged leaves the stored boundary (and so the exclusion it caused) in
+    place, which is what makes invalidation non-revivable (PP-01-A2-1 A2-LOCK-09,
+    P-A2-10). A plain read; `now` is retained for the call sites and is not consulted.
+
+    A lower-level writer that inserts a SYSTEM_NOTE without advance_context_reset does not
+    move this value, so such a note is inert history and never an effective reset."""
+    boundary = session.scalar(
+        sa.select(Conversation.context_reset_boundary).where(Conversation.id == conversation_id)
+    )
+    return int(boundary or 0)
+
+
+def advance_context_reset(
+    session: OrmSession,
+    user_id: UUID,
+    conversation_id: UUID,
+    *,
+    clock: Callable[[], datetime],
+    content: str = "Контекст разговора сброшен.",
+) -> int:
+    """Establish an effective context reset atomically, and return its cutoff.
+
+    The one supported reset operation (PP-01-A2-1 A2-LOCK-09). Under the conversation's
+    write lock it: reads the boundary in force; writes one SYSTEM_NOTE marker, whose new
+    message id is the candidate cutoff; refuses (ResetNotAdvancing) if that cutoff would
+    not advance; and advances conversations.context_reset_boundary to it -- all in the
+    caller's transaction, so a failure or rollback publishes neither the marker nor a new
+    boundary.
+
+    The lock is what orders the reset against turn acceptance: begin_turn, complete_turn,
+    fail_turn, refuse_claim, revalidate_bound_claim and delete_conversation all take the
+    conversation row first too. A bound request accepted before this commits carries the
+    earlier boundary; one accepted after sees the new one. The marker is inserted under
+    the lock precisely so that a sequence id allocated elsewhere cannot be mistaken for
+    the logical order.
+
+    A reset note is the historical representation of a reset and the source of the
+    monotonic cutoff, but the durable column, not the note, is the authority: deleting or
+    expiring the note never restores a superseded authorization. ConversationNotFound for
+    a conversation that is not the user's; nothing is written in that case."""
+    locked = session.execute(
+        sa.update(Conversation)
+        .where(Conversation.id == conversation_id, Conversation.user_id == user_id)
+        .values(updated_at=Conversation.updated_at)
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    if locked != 1:
+        raise ConversationNotFound
+    now = clock()
+    current = session.scalar(
+        sa.select(Conversation.context_reset_boundary).where(Conversation.id == conversation_id)
+    )
+    current = int(current or 0)
+    note = Message(
+        conversation_id=conversation_id,
+        role=MessageRole.SYSTEM_NOTE.value,
+        content=content,
+        created_at=now,
+        expires_at=now + RETENTION,
+    )
+    session.add(note)
+    session.flush()  # allocates the message id that establishes the order
+    if note.id <= current:
+        raise ResetNotAdvancing(
+            f"the reset cutoff {note.id} does not advance the boundary {current}"
+        )
+    session.execute(
+        sa.update(Conversation)
+        .where(Conversation.id == conversation_id)
+        .values(context_reset_boundary=note.id)
+        .execution_options(synchronize_session=False)
+    )
+    return note.id
+
+
 def build_context(
     session: OrmSession,
     conversation_id: UUID,
@@ -678,6 +769,7 @@ def build_context(
     now: datetime,
     max_messages: int,
     max_images: int = MAX_CONTEXT_IMAGES,
+    recipe_block: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     """The messages to send to the AI for the user message `current_message_id`:
     at most `max_messages` of them, the current one included and last.
@@ -686,10 +778,12 @@ def build_context(
     conversation as it happened: assistant messages, and user messages whose request
     completed. So the user messages of failed, abandoned and unfinished requests are
     left out (a failed turn is not a turn the assistant ever saw answered), as is
-    everything that has expired and everything up to the latest system note (the
-    context is "the messages after the latest reset"). What is left alternates user and
-    assistant. Only messages older than the current one count: a request that is
-    retried later does not see what came after it.
+    everything that has expired and everything at or before the conversation's durable
+    reset boundary (the context is "the messages after the latest effective reset"). The
+    boundary is conversations.context_reset_boundary, so a reset whose note has since
+    expired or been purged keeps filtering exactly as it did (PP-01-A2-1, A2-LOCK-09).
+    What is left alternates user and assistant. Only messages older than the current one
+    count: a request that is retried later does not see what came after it.
 
     The window is the newest max_messages - 1 of those, with a leading assistant
     message dropped when the window starts in the middle of an exchange or the exchange
@@ -701,14 +795,15 @@ def build_context(
     {"type": "text", "text": ...} and {"type": "image", "content_type": ..., "data": <bytes>},
     which the provider's backend turns into whatever its API takes. Every other message, and
     every older photo, is plain text.
+
+    `recipe_block`, when given, is the explicitly framed application data of a durable
+    recipe binding (PP-01-A2-1). It is not history and it is not persisted: it becomes a
+    first text part of the *current* user message, ahead of that message's own text, which
+    stays verbatim, and ahead of any picture. The selected recipe may sit before the reset
+    boundary and be excluded from `earlier`; it is carried here on purpose, and the rest of
+    the conversation keeps its ordinary reset filtering.
     """
-    reset_after = session.scalar(
-        sa.select(sa.func.coalesce(sa.func.max(Message.id), 0)).where(
-            Message.conversation_id == conversation_id,
-            Message.role == MessageRole.SYSTEM_NOTE.value,
-            Message.expires_at > now,
-        )
-    )
+    reset_after = current_reset_boundary(session, conversation_id, now=now)
     completed_questions = sa.select(TurnRequest.user_message_id).where(
         TurnRequest.conversation_id == conversation_id,
         TurnRequest.status == TurnStatus.COMPLETED.value,
@@ -762,5 +857,16 @@ def build_context(
         }
 
     context = [entry(row.role, row.id, row.content) for row in earlier]
-    context.append(entry(MessageRole.USER.value, current_message_id, current))
+    current_entry = entry(MessageRole.USER.value, current_message_id, current)
+    if recipe_block is None:
+        context.append(current_entry)
+    else:
+        # The block is the first part; the question keeps its own part verbatim, and a
+        # picture (if the current message has one) keeps its place after both.
+        content = current_entry["content"]
+        if isinstance(content, str):
+            parts = [{"type": "text", "text": recipe_block}, {"type": "text", "text": content}]
+        else:
+            parts = [{"type": "text", "text": recipe_block}, *content]
+        context.append({"role": MessageRole.USER.value, "content": parts})
     return context

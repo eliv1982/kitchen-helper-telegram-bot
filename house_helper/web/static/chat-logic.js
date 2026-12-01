@@ -662,6 +662,25 @@
     message_not_found: "Этот ответ не найден: возможно, он уже удален.",
     favorite_not_found: "Этого рецепта нет в избранном.",
     recipe_not_found: "В этом ответе нет такого рецепта.",
+    recipe_reference_required:
+      "Для вопроса по рецепту нужна ссылка на рецепт. Обновите страницу и попробуйте еще раз.",
+    recipe_bound_key_required:
+      "Не удалось отправить вопрос по рецепту: нужен ключ запроса для рецепта. Обновите страницу и попробуйте еще раз.",
+    recipe_binding_conflict:
+      "Этот ключ запроса уже связан с другим рецептом. Отправьте вопрос заново.",
+    recipe_consent_required:
+      "Этот рецепт был до сброса контекста. Подтвердите, что хотите использовать его в этом вопросе.",
+    recipe_consent_stale:
+      "Контекст диалога изменился. Подтвердите использование рецепта заново.",
+    recipe_authorization_expired:
+      "Контекст диалога был сброшен после этого вопроса. Отправьте вопрос заново.",
+    recipe_source_unavailable:
+      "Выбранный рецепт больше недоступен. Откройте его заново и задайте вопрос.",
+    recipe_context_limit:
+      "Ответ не помещается в контекст помощника вместе с рецептом. Сократите вопрос или выберите другой рецепт.",
+    recipe_reader_disabled: "Вопросы по рецепту сейчас недоступны.",
+    recipe_boundary_unrepresentable:
+      "Контекст диалога слишком длинный для вопросов по рецепту. Начните новый диалог.",
     favorite_conflict: "Этот рецепт уже изменен. Обновите страницу и повторите.",
     favorites_full: "В избранном набралось максимальное число рецептов. Уберите ненужные, чтобы добавить новый.",
     shopping_list_not_found: "Список покупок не найден.",
@@ -687,6 +706,14 @@
       "Помощник вернул пустой ответ. Попробуйте переформулировать вопрос или повторить позже.",
     provider_error: "Помощник сейчас не может ответить. Попробуйте еще раз чуть позже.",
     interrupted: "Работа над ответом была прервана. Отправьте сообщение еще раз.",
+    // PP-01-A2-1: a bound question the server refused terminally. The same key can never
+    // run it again, so the history shows why and offers no same-key retry.
+    recipe_authorization_expired:
+      "Контекст диалога был сброшен после этого вопроса. Отправьте вопрос заново.",
+    recipe_source_unavailable:
+      "Выбранный рецепт больше недоступен. Откройте его заново и задайте вопрос.",
+    recipe_context_limit:
+      "Ответ не помещается в контекст помощника вместе с рецептом. Сократите вопрос или выберите другой рецепт.",
     chat_unavailable: "Помощник сейчас недоступен.",
     attachment_not_found: "Фото не найдено: возможно, оно уже удалено.",
     attachment_unusable:
@@ -3499,6 +3526,14 @@
   }
 
   var MESSAGE_STATUSES = { completed: true, in_progress: true, failed: true };
+
+  // PP-01-A2-1: a terminal recipe refusal is never retried under its key (the server
+  // keeps the request CANCELLED). Ordinary failed messages keep the same-key retry.
+  var TERMINAL_MESSAGE_CODES = {
+    recipe_authorization_expired: true,
+    recipe_source_unavailable: true,
+    recipe_context_limit: true,
+  };
 
   // The address of a photo that came with a message: this site's own route and nothing else. The server
   // names it (chat_api._attachment_json); anything that is not exactly that is no photo.
@@ -9630,7 +9665,8 @@
         } else if (message.role === "user" && message.status === "failed") {
           item.note = messageForCode(message.errorCode) || TEXT.failedGeneric;
           item.correlationId = (message.key !== null && thread.correlations[message.key]) || null;
-          item.canRetry = i === last && message.key !== null && !turn;
+          item.canRetry = i === last && message.key !== null && !turn
+            && TERMINAL_MESSAGE_CODES[message.errorCode] !== true;
         }
         pushTimelineItem(items, day, message.createdAt, item);
       }

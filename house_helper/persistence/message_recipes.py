@@ -40,6 +40,7 @@ nothing. Nothing here commits; the caller owns the transaction. Results are plai
 not ORM objects.
 """
 
+import json
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Iterable, Optional
@@ -71,6 +72,45 @@ class NotAnAnswer(Exception):
     """The message the recipes would belong to does not exist or is not the assistant's."""
 
 
+class InvalidStoredRecipe(ValueError):
+    """A stored recipe row whose JSON the protocol could not have produced or read.
+
+    The stored columns are JSON (SQLite text, PostgreSQL JSONB); a hand-edited or
+    otherwise damaged row can hold invalid JSON text (SQLite does not require the text
+    to parse), a string where a list belongs, an ingredient without its amount, or a
+    non-text field. The decoded shape is checked *before* the values are turned into
+    Ingredient/step objects: a string must never become a sequence of one-character
+    steps, and a missing key must not escape as KeyError. A text that does not parse is
+    translated at the row fetch (SQLAlchemy decodes a JSON column while it builds the
+    row, before that check can run) by _recipe_rows/_recipe_row. A ValueError, so
+    callers that already treat a protocol refusal as a bad recipe keep doing so; the
+    bound-recipe path maps it to the established unavailable-recipe refusal."""
+
+
+def _recipe_rows(session: OrmSession, statement: Any) -> Any:
+    """Every row of one recipe read, translating only unparseable stored JSON.
+
+    SQLAlchemy decodes a JSON column while it builds the row, so a stored value that is
+    not JSON text raises json.JSONDecodeError from the fetch, before _stored can check
+    the decoded shape. That is the stored row being unreadable -- the same damaged-source
+    class InvalidStoredRecipe reports -- so only that decoding failure is translated,
+    with its cause kept. Any other database, infrastructure or programming error
+    propagates unchanged. Nothing is repaired or rewritten.
+    """
+    try:
+        return session.execute(statement).all()
+    except json.JSONDecodeError as error:
+        raise InvalidStoredRecipe("the stored recipe JSON is not valid JSON") from error
+
+
+def _recipe_row(session: OrmSession, statement: Any) -> Any:
+    """The first row of one recipe read, under the same rule as _recipe_rows."""
+    try:
+        return session.execute(statement).first()
+    except json.JSONDecodeError as error:
+        raise InvalidStoredRecipe("the stored recipe JSON is not valid JSON") from error
+
+
 @dataclass(frozen=True)
 class StoredRecipe:
     """One validated recipe of an answer, as it is stored and as a copy reads it."""
@@ -93,29 +133,58 @@ class RecipeSummary:
     title: str
 
 
-def _ingredients(value: Any) -> tuple[Ingredient, ...]:
-    return tuple(Ingredient(item["name"], item["amount"]) for item in value)
+def _stored_ingredients(value: Any) -> tuple[Ingredient, ...]:
+    """The stored JSON array as Ingredients, refusing any shape the protocol could not
+    have produced. The structure is checked before anything is converted: a JSON string
+    is not a list (it would otherwise iterate as characters), and each ingredient must
+    be an object with exactly `name` and `amount`, both text."""
+    if not isinstance(value, list):
+        raise InvalidStoredRecipe("the stored ingredients are not a list")
+    ingredients: list[Ingredient] = []
+    for item in value:
+        if not isinstance(item, dict) or set(item) != {"name", "amount"}:
+            raise InvalidStoredRecipe("a stored ingredient is not one name and one amount")
+        name, amount = item["name"], item["amount"]
+        if not isinstance(name, str) or not isinstance(amount, str):
+            raise InvalidStoredRecipe("a stored ingredient name or amount is not text")
+        ingredients.append(Ingredient(name, amount))
+    return tuple(ingredients)
+
+
+def _stored_steps(value: Any) -> tuple[str, ...]:
+    """The stored JSON array of steps, refusing a string or any non-text element: a JSON
+    string would otherwise become a sequence of one-character steps."""
+    if not isinstance(value, list) or not all(isinstance(step, str) for step in value):
+        raise InvalidStoredRecipe("the stored steps are not a list of text")
+    return tuple(value)
 
 
 def _stored(row: Any) -> StoredRecipe:
+    if not isinstance(row.title, str):
+        raise InvalidStoredRecipe("the stored title is not text")
+    if row.servings is not None and not isinstance(row.servings, str):
+        raise InvalidStoredRecipe("the stored servings are not text")
     return StoredRecipe(
         message_id=row.message_id,
         position=row.position,
         title=row.title,
         servings=row.servings,
-        ingredients=_ingredients(row.ingredients),
-        steps=tuple(row.steps),
+        ingredients=_stored_ingredients(row.ingredients),
+        steps=_stored_steps(row.steps),
         created_at=row.created_at,
     )
 
 
 def _checked(recipe: StoredRecipe) -> StoredRecipe:
-    """The same recipe after the protocol's rules. ValueError if a stored row could not
-    have come from the protocol (a hand-edited database); the caller's transaction rolls
-    back and nothing is copied."""
-    checked = validate_recipe(
-        recipe.position, recipe.title, recipe.servings, recipe.ingredients, recipe.steps
-    )
+    """The same recipe after the protocol's rules. InvalidStoredRecipe (a ValueError) if
+    a stored row could not have come from the protocol (a hand-edited database); the
+    caller's transaction rolls back and nothing is copied."""
+    try:
+        checked = validate_recipe(
+            recipe.position, recipe.title, recipe.servings, recipe.ingredients, recipe.steps
+        )
+    except ValueError as error:
+        raise InvalidStoredRecipe(str(error)) from error
     return StoredRecipe(
         message_id=recipe.message_id,
         position=recipe.position,
@@ -210,7 +279,8 @@ def recipe_at(session: OrmSession, message_id: int, position: int) -> StoredReci
     found the message through the user's conversation, under its lock. A request-facing
     read uses recipes_for_message or get_recipe_for_user.
     """
-    row = session.execute(
+    row = _recipe_row(
+        session,
         sa.select(
             MessageRecipe.message_id,
             MessageRecipe.position,
@@ -221,8 +291,8 @@ def recipe_at(session: OrmSession, message_id: int, position: int) -> StoredReci
             MessageRecipe.created_at,
         ).where(
             MessageRecipe.message_id == message_id, MessageRecipe.position == position
-        )
-    ).first()
+        ),
+    )
     if row is None:
         raise RecipeNotFound
     return _stored(row)
@@ -255,7 +325,8 @@ def stored_recipes_for_message(
     read; the rows are not validated again, because a replay must answer with what was
     stored, not fail over a hand-edited row.
     """
-    rows = session.execute(
+    rows = _recipe_rows(
+        session,
         sa.select(
             MessageRecipe.message_id,
             MessageRecipe.position,
@@ -266,8 +337,8 @@ def stored_recipes_for_message(
             MessageRecipe.created_at,
         )
         .where(MessageRecipe.message_id == message_id)
-        .order_by(MessageRecipe.position)
-    ).all()
+        .order_by(MessageRecipe.position),
+    )
     return tuple(_stored(row) for row in rows)
 
 
@@ -308,7 +379,8 @@ def recipes_for_message(
     carried none (or none has been extracted yet). A plain read.
     """
     _owned_message(session, user_id, message_id, now=now)
-    rows = session.execute(
+    rows = _recipe_rows(
+        session,
         sa.select(
             MessageRecipe.message_id,
             MessageRecipe.position,
@@ -319,8 +391,8 @@ def recipes_for_message(
             MessageRecipe.created_at,
         )
         .where(MessageRecipe.message_id == message_id)
-        .order_by(MessageRecipe.position)
-    ).all()
+        .order_by(MessageRecipe.position),
+    )
     return tuple(_checked(_stored(row)) for row in rows)
 
 

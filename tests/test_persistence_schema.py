@@ -197,6 +197,13 @@ def test_only_the_dialect_specific_rules_are_spelled_differently_per_database():
         "ck_shopping_list_requests_idempotency_key_printable_ascii",
         "ck_messages_expires_within_retention",
         "ck_turn_requests_expires_within_retention",
+        # A2-03: SQLite's INTEGER affinity does not guarantee the INTEGER storage
+        # class, so the three binding ranges add typeof(...) = 'integer' there only.
+        "ck_turn_requests_recipe_message_id_range",
+        "ck_turn_requests_recipe_position_range",
+        "ck_turn_requests_recipe_reset_boundary_range",
+        # The durable conversation boundary has the same storage-class rule (PP-01-A2-1-PG-01).
+        "ck_conversations_context_reset_boundary_non_negative",
     }
 
 

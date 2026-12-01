@@ -1242,9 +1242,19 @@ def test_an_answer_whose_question_expired_first_is_not_sent_alone(factory, user_
 
 def test_the_latest_reset_marker_ends_the_context(factory, user_id, conversation_id):
     exchange(factory, user_id, conversation_id, 1)
-    add_message(factory, conversation_id, MessageRole.SYSTEM_NOTE.value, "reset", NOW)
+    run(
+        factory,
+        lambda db: cv.advance_context_reset(
+            db, user_id, conversation_id, clock=lambda: NOW
+        ),
+    )
     exchange(factory, user_id, conversation_id, 2)
-    add_message(factory, conversation_id, MessageRole.SYSTEM_NOTE.value, "reset again", NOW)
+    run(
+        factory,
+        lambda db: cv.advance_context_reset(
+            db, user_id, conversation_id, clock=lambda: NOW
+        ),
+    )
 
     claim = begin(factory, user_id, conversation_id, "k-3", "q3")
 

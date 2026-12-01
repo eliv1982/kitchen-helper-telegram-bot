@@ -100,6 +100,7 @@ Python 3.10: asyncio.timeout does not exist there, so the deadline is asyncio.wa
 """
 
 import asyncio
+import enum
 import logging
 import re
 from dataclasses import dataclass
@@ -111,6 +112,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from house_helper.core.backend import (
     BackendConnectionError,
+    BackendContextLimitError,
     BackendEmptyResponseError,
     BackendError,
     BackendRateLimitedError,
@@ -164,6 +166,22 @@ _OUTCOME_CODES = {
 }
 
 _UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
+
+# PP-01-A2-1: the public code for each stored terminal-refusal reason. The stored
+# words are internal (turn_requests.error_code); the client sees only these.
+_REFUSAL_CODES = {
+    turns.REFUSAL_AUTHORIZATION: "recipe_authorization_expired",
+    turns.REFUSAL_SOURCE: "recipe_source_unavailable",
+    turns.REFUSAL_CONTEXT_LIMIT: "recipe_context_limit",
+}
+
+
+class _RefusalOutcome(enum.Enum):
+    """How a terminal-refusal write ended, as far as durable state can be confirmed."""
+
+    COMMITTED = "committed"      # the CANCELLED row is durably there
+    LOST = "lost"                # another attempt or terminal state owns the request
+    UNAVAILABLE = "unavailable"  # persistence failed and ownership could not be confirmed
 
 
 def outcome_of(error: BaseException) -> OutcomeStatus:
@@ -250,6 +268,7 @@ class WebTurnRunner:
         deadline_seconds: float = DEFAULT_DEADLINE_SECONDS,
         lease_margin_seconds: float = LEASE_MARGIN_SECONDS,
         shutdown_grace_seconds: float = DEFAULT_SHUTDOWN_GRACE_SECONDS,
+        recipe_reader_enabled: bool = False,
     ) -> None:
         self._database = database
         self._backend = backend
@@ -257,6 +276,9 @@ class WebTurnRunner:
         self._deadline = deadline_seconds
         self._lease = timedelta(seconds=deadline_seconds + lease_margin_seconds)
         self._grace = shutdown_grace_seconds
+        # PP-01-A2-1: whether a *new* recipe-bound request may be accepted. Recovery,
+        # replay and ordinary chat never consult it.
+        self._recipe_reader_enabled = recipe_reader_enabled
         # The tasks of the turns: the only ones aclose() cancels.
         self._turns: set[asyncio.Task] = set()
         self._completion_hooks: list[CompletionHook] = []
@@ -286,6 +308,8 @@ class WebTurnRunner:
         attachment_id: Optional[UUID] = None,
         reclaim: bool = True,
         authorize: Optional[Callable[[Any, Any], bool]] = None,
+        recipe: Optional[turns.RecipeBinding] = None,
+        consent: Optional[turns.RecipeConsent] = None,
     ) -> TurnResult:
         """Answer `text` in the user's conversation. Raises ApiError (always one of the
         catalogue's; its `logged` flag says whether the log has it already). `origin` is the
@@ -327,6 +351,8 @@ class WebTurnRunner:
                     attachment_id,
                     reclaim,
                     authorize,
+                    recipe,
+                    consent,
                 )
             ),
             self._turns,
@@ -418,10 +444,21 @@ class WebTurnRunner:
         attachment_id: Optional[UUID] = None,
         reclaim: bool = True,
         authorize: Optional[Callable[[Any, Any], bool]] = None,
+        recipe: Optional[turns.RecipeBinding] = None,
+        consent: Optional[turns.RecipeConsent] = None,
     ) -> TurnResult:
         try:
             result = await self._run(
-                user_id, conversation_id, key, text, correlation_id, attachment_id, reclaim, authorize
+                user_id,
+                conversation_id,
+                key,
+                text,
+                correlation_id,
+                attachment_id,
+                reclaim,
+                authorize,
+                recipe,
+                consent,
             )
         except ApiError as error:
             if not error.logged:
@@ -477,6 +514,8 @@ class WebTurnRunner:
         attachment_id: Optional[UUID] = None,
         reclaim: bool = True,
         authorize: Optional[Callable[[Any, Any], bool]] = None,
+        recipe: Optional[turns.RecipeBinding] = None,
+        consent: Optional[turns.RecipeConsent] = None,
     ) -> TurnResult:
         # 1. The claim. The clock is read by begin_turn itself, under the conversation
         # lock, so the lease is measured from the claim and not from here.
@@ -492,8 +531,15 @@ class WebTurnRunner:
                 max_context_messages=MAX_HISTORY_MESSAGES,
                 attachment_id=attachment_id,
                 reclaim=reclaim,
+                recipe=recipe,
+                consent=consent,
+                recipe_reader_enabled=self._recipe_reader_enabled,
             )
-            if authorize is not None and not authorize(session, started):
+            if (
+                authorize is not None
+                and not isinstance(started, turns.BoundRefusal)
+                and not authorize(session, started)
+            ):
                 raise TurnNotAuthorized  # (the exception rolls the claim back with its transaction)
             return started
 
@@ -520,6 +566,39 @@ class WebTurnRunner:
             raise ApiError("idempotency_key_unusable") from None
         except attachments.AttachmentUnusable:
             raise ApiError("attachment_unusable") from None
+        # PP-01-A2-1: a new request's recipe reference and consent, refused before
+        # anything was stored (begin_turn raised, so its transaction rolled back).
+        except turns.RecipeReferenceRequired:
+            raise ApiError("recipe_reference_required") from None
+        except turns.RecipeBoundKeyRequired:
+            raise ApiError("recipe_bound_key_required") from None
+        except turns.RecipeUnavailable:
+            raise ApiError("recipe_not_found") from None
+        except turns.RecipeConsentRequired as refusal:
+            raise ApiError(
+                "recipe_consent_required", extra_body={"reset_boundary": refusal.boundary}
+            ) from None
+        except turns.RecipeConsentStale as refusal:
+            raise ApiError(
+                "recipe_consent_stale", extra_body={"reset_boundary": refusal.boundary}
+            ) from None
+        except turns.RecipeBindingConflict:
+            raise ApiError("recipe_binding_conflict") from None
+        except turns.RecipeReaderDisabled:
+            raise ApiError("recipe_reader_disabled") from None
+        except turns.RecipeBoundaryUnrepresentable:
+            raise ApiError("recipe_boundary_unrepresentable") from None
+        except turns.RecipeBindingInvalid:
+            raise ApiError("invalid_request", category="RecipeBindingInvalid") from None
+
+        if isinstance(started, turns.BoundRefusal):
+            # The accepted bound request was terminally refused while it was being
+            # claimed; the CANCELLED state is committed, and the message stays.
+            code = {
+                turns.REFUSAL_AUTHORIZATION: "recipe_authorization_expired",
+                turns.REFUSAL_SOURCE: "recipe_source_unavailable",
+            }.get(started.reason, "recipe_source_unavailable")
+            raise ApiError(code, user_message_id=started.user_message_id)
 
         if isinstance(started, CompletedTurn):
             return TurnResult(started, replayed=True)
@@ -527,15 +606,73 @@ class WebTurnRunner:
         claim: turns.Claim = started
         safe_context = {"conversation": conversation_id, "attempt": claim.attempt}
 
+        # 2a. The last authorization check, in its own transaction and immediately
+        # before the call: a reset that appeared after the claim invalidates the earlier
+        # authorization, and a source that has gone is deterministic. Either writes the
+        # terminal CANCELLED before the provider is ever asked. The check and the call
+        # are still two steps; the residual window between them is acknowledged.
+        if claim.recipe_message_id is not None:
+            refusal = await self._revalidate_bound(claim)
+            if refusal is not None:
+                if refusal == turns.REFUSAL_AUTHORIZATION:
+                    code = "recipe_authorization_expired"
+                elif refusal == turns.REFUSAL_SOURCE:
+                    code = "recipe_source_unavailable"
+                else:  # "claim_lost": this attempt no longer owns the request
+                    raise ApiError(
+                        "turn_in_progress",
+                        category="LeaseLost",
+                        user_message_id=claim.user_message_id,
+                        context=safe_context,
+                    )
+                raise ApiError(code, user_message_id=claim.user_message_id, context=safe_context)
+
         # 2. The call.
         try:
             text_out, truncated, recipes = await self._generate(
                 claim, conversation_id, correlation_id
             )
         except ApiError as failure:
-            await self._record_failure(claim, failure.code, correlation_id)
             failure.user_message_id = claim.user_message_id
             failure.context = safe_context
+            if claim.recipe_message_id is not None and failure.code == "recipe_context_limit":
+                # A confirmed context-limit refusal of a bound execution is deterministic:
+                # terminal, never retried automatically under this key. The terminal answer
+                # is given only once the CANCELLED state is durably confirmed; a failed or
+                # lost write is reported as the storage/lifecycle failure it is.
+                outcome, durable_code = await self._refuse_claim(
+                    claim, turns.REFUSAL_CONTEXT_LIMIT, correlation_id
+                )
+                if outcome is _RefusalOutcome.COMMITTED:
+                    if durable_code == turns.REFUSAL_CONTEXT_LIMIT:
+                        raise  # the refusal this request produced is the one recorded
+                    # Durably terminal, but under another reason: report that reason.
+                    raise ApiError(
+                        _REFUSAL_CODES.get(durable_code, "service_unavailable"),
+                        category="RefusalState",
+                        user_message_id=claim.user_message_id,
+                        context=safe_context,
+                    )
+                if outcome is _RefusalOutcome.LOST:
+                    # Another attempt (or an already-terminal state) owns the request:
+                    # never overwrite it, and never claim a refusal we did not commit.
+                    raise ApiError(
+                        "turn_in_progress",
+                        category="LeaseLost",
+                        user_message_id=claim.user_message_id,
+                        context=safe_context,
+                    )
+                # Persistence is unavailable and ownership could not be confirmed. The
+                # request is not durably terminal; the residual limitation is that a
+                # later retry of the same key may execute again.
+                raise ApiError(
+                    "service_unavailable",
+                    category="RefusalNotPersisted",
+                    user_message_id=claim.user_message_id,
+                    context=safe_context,
+                )
+            else:
+                await self._record_failure(claim, failure.code, correlation_id)
             raise
 
         # 3. The completion. complete_turn reads the clock under the lock as well, and
@@ -611,6 +748,13 @@ class WebTurnRunner:
             raise
         except (asyncio.TimeoutError, TimeoutError):
             raise ApiError("provider_timeout", category="TimeoutError") from None
+        except BackendContextLimitError as exc:
+            # Only a confirmed, structured context-limit refusal reaches here. For a
+            # bound execution it is deterministic (terminal); an ordinary request keeps
+            # the established provider-error behaviour.
+            if claim.recipe_message_id is not None:
+                raise ApiError("recipe_context_limit", category=type(exc).__name__) from None
+            raise ApiError(_OUTCOME_CODES[OutcomeStatus.API_ERROR], category=type(exc).__name__) from None
         except BackendError as exc:
             raise ApiError(_OUTCOME_CODES[outcome_of(exc)], category=type(exc).__name__) from None
         except Exception as exc:  # the backend's own bug, not the provider's failure
@@ -658,6 +802,93 @@ class WebTurnRunner:
             if failure is None or isinstance(failure, turns.LeaseLost):
                 return
         await self._record_failure(claim, INTERRUPTED, correlation_id)
+
+    async def _revalidate_bound(self, claim: turns.Claim) -> Optional[str]:
+        """Run the last bound-authorization check in its own transaction (never across
+        the provider call) and report the outcome: None to proceed, a refusal reason that
+        has just been written CANCELLED, or "claim_lost". A database failure raises
+        ApiError, and the provider is not called."""
+        unit = self._start_unit(
+            lambda session: turns.revalidate_bound_claim(session, claim, clock=self._clock)
+        ).task
+        return await asyncio.shield(unit)
+
+    async def _refuse_claim(
+        self, claim: turns.Claim, reason: str, correlation_id: Optional[str]
+    ) -> tuple[_RefusalOutcome, Optional[str]]:
+        """Write the terminal CANCELLED and confirm it durably, or say what happened.
+
+        A write that returns True is committed. One that returns False, or raises (a
+        transaction failure, a commit whose outcome the client cannot know), is read
+        back: a CANCELLED row under this attempt is a committed refusal (its stored
+        error_code is reported); a PROCESSING row under this attempt is still ours, so
+        the write is retried once under the same fence; anything else belongs to a
+        successor and is never overwritten. Never raises for a database failure (a
+        cancellation of the caller still goes through): the caller must not claim a
+        terminal state that is not durable."""
+        moved = await self._write_refusal(claim, reason, correlation_id)
+        if moved is True:
+            return _RefusalOutcome.COMMITTED, reason
+        state = await self._read_refusal_state(claim, correlation_id)
+        if state is not None and state.committed:
+            # Report the reason actually stored; a row cancelled for another reason (or
+            # by the purge, with no reason) is not this provider refusal.
+            return _RefusalOutcome.COMMITTED, state.error_code
+        if state is not None and state.owned:
+            moved = await self._write_refusal(claim, reason, correlation_id)
+            if moved is True:
+                return _RefusalOutcome.COMMITTED, reason
+            state = await self._read_refusal_state(claim, correlation_id)
+            if state is not None and state.committed:
+                return _RefusalOutcome.COMMITTED, state.error_code
+        if state is not None and not state.owned:
+            return _RefusalOutcome.LOST, None
+        return _RefusalOutcome.UNAVAILABLE, None
+
+    async def _write_refusal(
+        self, claim: turns.Claim, reason: str, correlation_id: Optional[str]
+    ) -> Optional[bool]:
+        """One refusal transaction: True (committed), False (the CAS found no match), or
+        None when the transaction failed and its outcome is unknown."""
+        unit = self._start_unit(
+            lambda session: turns.refuse_claim(session, claim, reason, clock=self._clock)
+        ).task
+        await asyncio.wait({unit})
+        if unit.cancelled():
+            return None
+        failure = unit.exception()
+        if failure is not None:
+            logger.error(
+                "A terminal recipe refusal could not be recorded: correlation_id=%s "
+                "reason=%s category=%s",
+                correlation_id or "-",
+                reason,
+                getattr(failure, "category", None) or type(failure).__name__,
+            )
+            return None
+        return bool(unit.result())
+
+    async def _read_refusal_state(
+        self, claim: turns.Claim, correlation_id: Optional[str]
+    ) -> Optional[turns.RefusalState]:
+        """Read back the request's durable state after an unconfirmed refusal write.
+        None when even the read fails (the outcome stays unknown)."""
+        unit = self._start_unit(
+            lambda session: turns.refusal_state(session, claim)
+        ).task
+        await asyncio.wait({unit})
+        if unit.cancelled():
+            return None
+        failure = unit.exception()
+        if failure is not None:
+            logger.error(
+                "The state of a terminal recipe refusal could not be read: "
+                "correlation_id=%s category=%s",
+                correlation_id or "-",
+                getattr(failure, "category", None) or type(failure).__name__,
+            )
+            return None
+        return unit.result()
 
     async def _record_failure(
         self, claim: turns.Claim, code: str, correlation_id: Optional[str]

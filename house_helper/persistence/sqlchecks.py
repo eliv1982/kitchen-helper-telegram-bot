@@ -147,6 +147,68 @@ def _email_subject_normalized_sqlite(element: EmailSubjectNormalized, compiler, 
     return _email_subject_normalized(element, "instr")
 
 
+class IntegerRange(ColumnElement):
+    """True when `column` is NULL or an integer in [minimum, maximum].
+
+    On SQLite the range alone is not enough: INTEGER affinity does not guarantee the
+    INTEGER *storage class*, so a REAL such as 1.5 satisfies `BETWEEN 0 AND 4` and is
+    stored as a fractional value. The SQLite rule therefore also requires
+    typeof(column) = 'integer'. PostgreSQL's INTEGER/BIGINT types cannot hold a
+    fractional value at all, so there the range is the whole rule (and the default
+    compilation is the text both the models and migration 0015 spell)."""
+
+    inherit_cache = False  # only ever used in DDL, never in a cached query
+    type = sa.Boolean()
+
+    def __init__(self, column: str, minimum: int, maximum: int) -> None:
+        self.column = column
+        self.minimum = minimum
+        self.maximum = maximum
+
+
+@compiles(IntegerRange)  # PostgreSQL, and the text shown by str()
+def _integer_range_default(element: IntegerRange, compiler, **kw) -> str:
+    column = element.column
+    return f"{column} IS NULL OR {column} BETWEEN {element.minimum} AND {element.maximum}"
+
+
+@compiles(IntegerRange, "sqlite")
+def _integer_range_sqlite(element: IntegerRange, compiler, **kw) -> str:
+    column = element.column
+    return (
+        f"{column} IS NULL OR (typeof({column}) = 'integer' "
+        f"AND {column} BETWEEN {element.minimum} AND {element.maximum})"
+    )
+
+
+class NonNegativeInteger(ColumnElement):
+    """True when `column` is an integer >= 0.
+
+    On SQLite the comparison alone is not enough: INTEGER affinity does not guarantee the
+    INTEGER *storage class*, so a REAL such as 1.5 satisfies `column >= 0` and is stored as
+    a fractional value. The SQLite rule therefore also requires typeof(column) = 'integer'.
+    PostgreSQL's integer type cannot hold a fraction at all, so there the comparison is the
+    whole rule. No upper bound is imposed: this is for a column whose width, not the
+    narrower JavaScript safe-integer transport domain, is the contract."""
+
+    inherit_cache = False  # only ever used in DDL, never in a cached query
+    type = sa.Boolean()
+
+    def __init__(self, column: str) -> None:
+        self.column = column
+
+
+@compiles(NonNegativeInteger)  # PostgreSQL, and the text shown by str()
+def _non_negative_integer_default(element: NonNegativeInteger, compiler, **kw) -> str:
+    return f"{element.column} >= 0"
+
+
+@compiles(NonNegativeInteger, "sqlite")
+def _non_negative_integer_sqlite(element: NonNegativeInteger, compiler, **kw) -> str:
+    column = element.column
+    return f"typeof({column}) = 'integer' AND {column} >= 0"
+
+
 class WithinRetention(ColumnElement):
     """True when `expires` is no later than RETENTION_DAYS days after `created`.
     On SQLite also false unless both are the canonical timestamp text (see the

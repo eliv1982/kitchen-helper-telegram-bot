@@ -134,7 +134,12 @@ async def _lifespan(app: FastAPI):
                     sender = SmtpEmailSender(settings.email)
                 app.state.email = EmailLoginService(settings.email, service, sender)
         if backend is not None:
-            app.state.chat = WebTurnRunner(database, backend, app.state.clock)
+            app.state.chat = WebTurnRunner(
+                database,
+                backend,
+                app.state.clock,
+                recipe_reader_enabled=settings.recipe_reader,
+            )
         if settings.telegram_bot is not None:
             install_bot_token_redaction()
             bot_http = httpx.AsyncClient(

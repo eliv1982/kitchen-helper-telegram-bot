@@ -9,26 +9,35 @@
 | Product | House Helper / Fedya / Kitchen |
 | Authoritative architecture | [`PP-01-A2_Architecture_Lock_v1.0.md`](../architecture/PP-01-A2_Architecture_Lock_v1.0.md) — **FROZEN v1.0 / OWNER ACCEPT** |
 | Planning baseline | `394c647` on `main`; Production `9c03b75f9815`, PostgreSQL 16.15, schema `0014_user_measure_overrides` |
-| Status | **SCOPE LOCK PROPOSAL v1.0 — READY FOR OWNER ACCEPTANCE** |
+| Status | **SCOPE LOCK v1.0 — OWNER ACCEPTED 2026-11-29 (substantive scope unchanged)** |
 | Independent auditor (future) | Codex (read-only) |
-| Implementation / release | **NOT AUTHORIZED. NOT STARTED.** Nothing in this document is implemented, committed, released or deployed. |
+| Implementation / release | **A2-1 IMPLEMENTATION AUTHORIZED 2026-11-29 (local, offline only).** Nothing here is committed, released or deployed; see [`PP-01-A2-1_Implementation_Record.md`](PP-01-A2-1_Implementation_Record.md). |
+
+## 0. Owner acceptance record
+
+This document was prepared as a proposal. On **2026-11-29** the Owner explicitly accepted
+**PP-01-A2-1 Durable Recipe Context Scope Lock v1.0** without changing its substantive
+scope, and authorized local, offline A2-1 implementation and testing. The body below is
+preserved as accepted; no scope item was added, removed or reinterpreted. The previous
+proposal-status label is historical and is not an unresolved approval requirement.
+
+Final A2-1 acceptance additionally requires the independent Codex audit, Owner-controlled
+Git staging, commit and push, and Owner-confirmed CI PASS (§8). This acceptance did not
+authorize any migration against a real database, provider call, Production access,
+deployment or release.
 
 ## 1. Authority and boundaries
 
-This is a **proposal**. The PP-01-A2 Architecture Lock is approved; the A2-1
-implementation Scope Lock is being prepared for review and **must not be described as
-already Owner-accepted**.
-
 The binding architecture is
-[`PP-01-A2_Architecture_Lock_v1.0.md`](../architecture/PP-01-A2_Architecture_Lock_v1.0.md).
-This document selects no new architecture and reopens no accepted decision. It defines the
-bounded implementation work that the A2-1 increment would comprise, the excluded work, the
-implementation-time evidence gates, the verification required and the acceptance criteria.
+[`PP-01-A2_Architecture_Lock_v1.0.md`](../architecture/PP-01-A2_Architecture_Lock_v1.0.md)
+— FROZEN v1.0 / OWNER ACCEPT. This document selects no new architecture and reopens no
+accepted decision; it defines the bounded implementation work of the A2-1 increment, the
+excluded work, the implementation-time evidence gates, the verification required and the
+acceptance criteria.
 
-Acceptance of this proposal would authorize local A2-1 implementation, tests and
-documentation only. It would authorize no Git operation (the Owner performs all Git
-operations), no migration against any real database, no provider call, no Production
-access, no deployment and no release.
+Acceptance authorized local A2-1 implementation, tests and documentation only. It
+authorized no Git operation (the Owner performs all Git operations), no migration against
+any real database, no provider call, no Production access, no deployment and no release.
 
 ## 2. Objective
 
@@ -309,4 +318,5 @@ implementation stops for targeted Owner adjudication rather than altering the co
 - The existing Production rollback window and backup/restore discipline are preserved.
 - Deferred HH-OPS-01 obligations remain deferred and are not reopened or modified.
 
-**Proposal status: SCOPE LOCK PROPOSAL v1.0 — READY FOR OWNER ACCEPTANCE.**
+**Status: SCOPE LOCK v1.0 — OWNER ACCEPTED 2026-11-29 (substantive scope unchanged).
+A2-1 implementation is recorded in [`PP-01-A2-1_Implementation_Record.md`](PP-01-A2-1_Implementation_Record.md).**
