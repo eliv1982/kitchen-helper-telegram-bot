@@ -617,6 +617,52 @@ live behavioral evaluation. **Implementation is NOT STARTED and NOT AUTHORIZED.*
 proposal must not be described as Owner-accepted, and it authorizes no Git operation,
 migration, provider call or Production access.
 
+## Owner decision — PP-01-A2-2 Recipe Read & Measures Scope Lock acceptance (2026-12-01)
+
+The Owner accepted the Teya-consolidated **PP-01-A2-2 — Recipe Read & Measures — Final
+Scope Lock v1.0** on 2026-12-01, together with its decision **D-1 Graceful Degradation**.
+The frozen normative text is
+[`docs/product/PP-01-A2-2_Scope_Lock_v1.0.md`](product/PP-01-A2-2_Scope_Lock_v1.0.md)
+(status **OWNER ACCEPTED / FROZEN**). An accepted Scope Lock is not authorization to
+implement it: **A2-2 implementation is NOT STARTED and NOT AUTHORIZED**, and a separate
+bounded assignment beginning with the V-01 implementation preflight is required. This
+decision authorizes no implementation, migration, provider call, Production change,
+deployment or release, and creates no new general Engineering Playbook rule.
+
+| ID | Decision | Status |
+|---|---|---|
+| **KHD-71** | **PP-01-A2-2 decision D-1 — Graceful Degradation.** For an authorized, valid stored recipe and a valid opt-in request: (1) Reader ON, successful composition — HTTP 200, canonical recipe, measures block, `measures_status=available`. (2) Reader ON, recoverable composition failure — HTTP 200, canonical recipe, `measures=null`, `measures_status=composition_failed`. (3) Reader OFF — HTTP 200, canonical recipe, `measures=null`, `measures_status=reader_disabled`; Reader OFF performs no profile lookup for composition and no measure calculation. The existing default recipe-read contract remains unchanged. Graceful degradation does not override authentication, account existence, ownership, retention, validation, data integrity or infrastructure error contracts. A2-1 bound-chat activation and HTTP 409 `recipe_reader_disabled` behavior remain unchanged. The decision does not expand beyond its accepted A2-2 scope and does not modify the A2-1 bound-chat contract. | **ACCEPTED — Owner-approved 2026-12-01 as part of the PP-01-A2-2 Scope Lock; documentary registration only — implementation NOT authorized** |
+| **KHD-72** | **PP-01-A2-2 Scope Lock v1.0 — Owner acceptance.** (1) The Owner accepts the Teya-consolidated **PP-01-A2-2 Recipe Read & Measures — Final Scope Lock v1.0**, frozen on 2026-12-01 at [`docs/product/PP-01-A2-2_Scope_Lock_v1.0.md`](product/PP-01-A2-2_Scope_Lock_v1.0.md) with status **OWNER ACCEPTED / FROZEN**. (2) The accepted contract includes acceptance criteria **A2-2-AC-01 … A2-2-AC-17**; shared composition with separate legitimate bindings (one binding-free internal composer in `measure_targets.py`, the unchanged public Favorites entry point `measure_block_v2`, and a Reader-specific wrapper bound to the full recipe identity); full recipe identity `(conversation_id, message_id, position)`; personal measure isolation (targets exclusively from the authenticated user's effective profile, defaults and overrides preserved); safe diagnostics (existing correlation identifier and a static sanitized failure category only, no recipe content, personal settings, account identifiers, credentials, raw messages or tracebacks); the production-code allowlist (`house_helper/web/shopping_api.py`, `house_helper/web/measure_targets.py`) and the test allowlists (create `tests/test_web_recipe_measures.py`; modify `tests/test_web_measure_targets.py`; targeted regressions executed unchanged); the implementation checkpoints **V-01 … V-07**; and the seven separate release gates (compatible rollback artifact; disposable-copy migration and rollback rehearsal; schema 0015 recovery rehearsal; migration/Object Contract/operational checkout consistency; model-specific context limits and provider-error verification; KHD-50 Behavioral Evaluation; KHD-29 separate Owner release authorization). (3) The A2-3 responsibility boundary is preserved as a normative handoff, not an A2-2 implementation claim. (4) **Implementation is NOT STARTED and NOT AUTHORIZED**; a separate bounded assignment beginning with the V-01 implementation preflight is required before any code, test, migration, Git, provider, Production or release operation. | **ACCEPTED — Owner-approved 2026-12-01; Scope Lock OWNER ACCEPTED / FROZEN; implementation NOT authorized** |
+
+### Why / alternatives / boundaries
+
+- **An accepted contract is not an implementation authority:** the Owner accepted the
+  scope, the acceptance criteria and the failure semantics; the implementation, its tests
+  and every release gate remain separate Owner-controlled steps, as A2-1 was.
+- **Graceful degradation bounded by a closed taxonomy:** three values — `available`,
+  `composition_failed`, `reader_disabled` — keep intentional feature deactivation
+  distinguishable from technical composition failure, while authentication, ownership,
+  retention, validation, data-integrity and infrastructure failures keep their existing
+  error contracts. A degraded `200` is never produced for an authorization or eligibility
+  failure.
+- **One composer, two legitimate bindings:** extracting a binding-free internal mechanism
+  and binding it twice (Favorites to `favorite_version`, Reader to the full recipe
+  identity) avoids a duplicated algorithm and forbids fabricated favorite versions or a
+  post-hoc binding-field removal.
+- **Isolation by construction:** effective targets come only from the authenticated user's
+  profile, so one account's settings cannot influence another account's response without
+  new profile persistence, cache or revision mechanism.
+- **Diagnostics constrained to existing mechanisms:** the existing correlation identifier
+  plus one static sanitized category; no content, settings, identifiers or tracebacks, and
+  a diagnostic failure must not make a valid canonical recipe unreadable.
+- **No silent expansion:** if the required diagnostic visibility or another binding
+  requirement cannot be met inside the approved allowlist, the affected work stops for
+  Owner review rather than widening scope.
+- **Not decided here:** any A2-2 implementation or test change; any migration or schema
+  change (migration 0015 is committed as `c4f0c01` and applied to no Production database);
+  any provider, deployment, activation or release; any change to KHD-50, KHD-62–KHD-70 or
+  the A2-1 contract.
+
 ## Change discipline
 
 Add a new decision (date, rationale, alternatives and approval source) only after an actual decision. For a change to an earlier decision, reference its ID and record the replacement instead of silently rewriting history. Link full Stage 2A/2B originals when recovered.
