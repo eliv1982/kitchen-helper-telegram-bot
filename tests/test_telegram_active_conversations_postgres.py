@@ -49,6 +49,8 @@ from tests.persistence_support import (
     new_message,
     new_turn_request,
     new_user,
+    raw_insert,
+    turn_row,
     utc,
 )
 from tests.postgres_harness import POSTGRES_URL_ENV, Scratch
@@ -75,7 +77,7 @@ pytestmark = [
 
 NOW = utc(2026, 11, 7, 12)
 PREVIOUS = "0010_structured_recipe_favorites"
-HEAD = "0014_user_measure_overrides"
+HEAD = HEAD_REVISION
 ACCOUNT = 555000111
 BOT = 123456789
 
@@ -120,7 +122,13 @@ def test_a_populated_0010_database_upgrades_downgrades_and_upgrades_again(pg_run
                 message = new_message(
                     db, conversation, role="user", content="Борщ?", created_at=NOW
                 )
-                new_turn_request(db, conversation, "w-1", user_message_id=message.id)
+                # 0010 has no recipe-context columns (0015 adds them), so the row is
+                # written with plain SQL naming only columns that revision has (CI-FIX-01).
+                raw_insert(
+                    db,
+                    "turn_requests",
+                    **turn_row(conversation, message.id, idempotency_key="w-1"),
+                )
                 db.add(
                     TelegramLink(
                         user_id=user.id, telegram_user_id=ACCOUNT, created_at=NOW

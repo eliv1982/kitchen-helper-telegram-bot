@@ -8,7 +8,7 @@
 | Baseline | `main` @ `4a43fed` (planning baseline); Production `9c03b75f9815`, PostgreSQL 16.15, schema `0014_user_measure_overrides` |
 | Normative architecture | [`PP-01-A2_Architecture_Lock_v1.1.md`](../architecture/PP-01-A2_Architecture_Lock_v1.1.md) — FROZEN v1.1 / OWNER ACCEPT (A2-LOCK-09 amendment; v1.0 preserved) |
 | Accepted scope | [`PP-01-A2-1_Scope_Lock_v1.1.md`](PP-01-A2-1_Scope_Lock_v1.1.md) — OWNER ACCEPTED 2026-11-30 (A2-LOCK-09 amendment only) |
-| Status | **IMPLEMENTATION OWNER ACCEPT — DOCUMENTARY CLOSURE COMPLETE — READY FOR OWNER-CONTROLLED COMMIT** (2026-12-01; §18; working tree only). Final independent dispositions: A2-01, A2-02, A2-03, A2-04, A2-06, A2-07, A2-08 and RA-01-01 VERIFIED / CLOSED; A2-05 VERIFIED WITH OWNER-ACCEPTED RESIDUAL LIMITATION (KHD-69). RA-01 and RA-02 execution compliance: PASS. Not closed in Git: commit, push and CI remain Owner-controlled and pending; FV-01 (§16) and PG-01 (§15) predate R3 and are not evidence for the corrected tree |
+| Status | **IMPLEMENTATION OWNER ACCEPT — DOCUMENTARY CLOSURE COMPLETE — READY FOR OWNER-CONTROLLED COMMIT** (2026-12-01; §18; working tree only). Final independent dispositions: A2-01, A2-02, A2-03, A2-04, A2-06, A2-07, A2-08 and RA-01-01 VERIFIED / CLOSED; A2-05 VERIFIED WITH OWNER-ACCEPTED RESIDUAL LIMITATION (KHD-69). RA-01 and RA-02 execution compliance: PASS. Not closed in Git: commit, push and CI remain Owner-controlled and pending; FV-01 (§16) and PG-01 (§15) predate R3 and are not evidence for the corrected tree. A bounded test-only CI-FIX-01 correction for CI run 46585502115 is recorded in §19; it changes no production code, migration or CI configuration, and no CI PASS is claimed |
 | Not done | No commit, push, CI run, migration against a Production/real application database, provider call, deployment or activation. The PostgreSQL 16.15 test-server evidence is PG-01 (§15) and does not touch Production. Documentary closure and commit preparation only (§18); the final implementation CI has not run |
 
 This record describes what was implemented, how it was verified offline, and what remains
@@ -1339,3 +1339,114 @@ and is applied nowhere.
 **IMPLEMENTATION OWNER ACCEPT — DOCUMENTARY CLOSURE COMPLETE — READY FOR OWNER-CONTROLLED COMMIT.**
 
 **EXECUTION COMPLIANCE: PASS.**
+
+## 19. PP-01-A2-1-CI-FIX-01 — PostgreSQL test compatibility correction (2026-12-01)
+
+Bounded **test-only** correction of the failed implementation CI run **`46585502115`**.
+No production code, ORM model, schema, migration or CI configuration was changed; no Git
+command was run. It reopens no finding and does not revise any §18 disposition.
+
+### 19.1 CI failure observed
+
+Run `46585502115`, step "PostgreSQL suites — roles, ACLs, chain, application" (CI-16,
+CI-17), Python 3.12: **5 failed, 366 passed, 12536 deselected, 1 warning, exit 1**. Two
+failure categories were established from the CI log and reproduced locally (§19.3):
+
+**Category A — obsolete current-head expectations (4 tests).**
+
+| Test | Assertion |
+|---|---|
+| `test_admin_enrollment_postgres.py::test_the_migrations_end_at_the_head_and_the_table_and_its_partial_index_are_what_the_models_say` | `version_num == "0014_user_measure_overrides"` |
+| `test_admin_enrollment_postgres.py::test_the_invitation_revision_downgrades_and_upgrades_again` | the same, after re-upgrade |
+| `test_invite_login_postgres.py::test_the_migrations_end_at_0006_and_the_column_key_and_index_are_what_the_models_say` | module `HEAD = "0014_…"` |
+| `test_invite_login_postgres.py::test_the_revision_downgrades_deleting_bound_logins_and_upgrades_again` | the same `HEAD`, after re-upgrade |
+
+The actual revision is `0015_recipe_context_binding`; the tests still pinned the previous
+head.
+
+**Category B — current ORM against the historical 0010 schema (1 test).**
+`test_telegram_active_conversations_postgres.py::test_a_populated_0010_database_upgrades_downgrades_and_upgrades_again`
+seeded a populated `0010_structured_recipe_favorites` database with `new_turn_request(db, …)`.
+The current ORM `INSERT` names the three nullable recipe-context columns that migration 0015
+adds, so PostgreSQL correctly reported
+`UndefinedColumn: column "recipe_message_id" of relation "turn_requests" does not exist`
+at the seed. The test is intentionally operating at revision 0010.
+
+**Obscured Category A inside Category B.** The same module also held a module-level
+`HEAD = "0014_user_measure_overrides"` compared after `migrate(HEAD_REVISION)` (lines 161 and
+186). It was not reachable in CI because the seed failed first; left uncorrected it would
+have failed once the Category B seed was fixed.
+
+### 19.2 Corrections (test-only)
+
+| Path | Correction |
+|---|---|
+| `tests/test_admin_enrollment_postgres.py` | The two head assertions now compare with the shared `HEAD_REVISION` (imported already). |
+| `tests/test_invite_login_postgres.py` | `HEAD = HEAD_REVISION` instead of the literal `0014`. |
+| `tests/test_telegram_active_conversations_postgres.py` | `HEAD = HEAD_REVISION` (the obscured Category A); the populated-0010 seed replaced with the existing historical SQL convention `raw_insert(db, "turn_requests", **turn_row(conversation, message.id, idempotency_key="w-1"))`, which names only columns present at 0010. |
+
+All intentional historical targets are preserved: the downgrades to `0004_email_identity_case`
+and `0005_identity_invitations`, `PREVIOUS = "0010_structured_recipe_favorites"`,
+`MEASURES = "0014_user_measure_overrides"`, and the other revision constants. No global
+`0014→0015` replacement was made. No test was weakened, skipped or xfailed; the populated
+historical database, its rows/relationships, and the upgrade/downgrade/re-upgrade coverage are
+unchanged.
+
+**Related revision-compatibility check (Python test files).** Other `0014` occurrences were
+inspected and left unchanged because none is a current-head expectation: `MEASURES` in
+`test_persistence_migrations.py` (historical target; `HEAD=0015`), the full chain and
+`HEAD == HEAD_REVISION` guard in `test_persistence_migrations_postgres.py`, the dump/manifest
+fixtures in `test_deploy_postgres_restore_*.py` and `test_pg_backup*.py`, and the canned
+`_FakeExecutor` record in `test_pg_credentials_oneshot.py`. `tests/fixtures/pg_object_contract.json`
+(not a Python test file, outside the authorized search surface) also pins `0014`; it is
+observed only, not modified, and was not among the CI failures.
+
+### 19.3 RED/GREEN evidence (PostgreSQL 16.15, isolated)
+
+The pre-fix expectations were temporarily restored to reproduce RED, then the corrections
+re-applied. The test URL was set per process only.
+
+| Step | Command | Result |
+|---|---|---|
+| Safety preflight | `python -m tests.postgres_preflight` | `server_version_num=160015 host=127.0.0.1 port=55432`; **PASS**, exit 0 |
+| RED (5 nodes) | the five node ids, `-q --tb=line` | **5 failed**, exit 1 — the four `assert '0015_recipe_context_binding' == '0014_user_measure_overrides'` at the lines above, and `psycopg.errors.UndefinedColumn: column "recipe_message_id" of relation "turn_requests" does not exist` |
+| GREEN (3 modules) | the three affected modules, `-q -ra` | **47 passed**, exit 0 |
+| GREEN (complete PG suite) | `python -m pytest -q -ra -m postgres` | **371 passed, 12539 deselected, 1 warning, exit 0** (543.64 s) |
+
+The complete PostgreSQL-marked suite was executed because the earlier PG-01 run did not
+cover it. The generic full offline suite was not rerun locally (as instructed).
+
+### 19.4 Environment, safety and cleanup
+
+The established isolated cluster was re-confirmed: container `house-helper-test-postgres`,
+Compose project/service `house-helper-test-postgres`/`postgres`, running/healthy, digest-pinned
+`postgres@sha256:721873c3…`, dedicated local volume `house-helper-test-postgres-data`, exactly
+`127.0.0.1:55432->5432/tcp`; no ambient libpq routing variables. The preflight passed. After
+the run: scratch databases `none`, per-run roles `none` (only the pre-existing `hh_test`
+bootstrap login remains), connections to scratch databases `0`; the container was running
+before and is left running; no volume was deleted and no container, role or pre-existing
+database was created or destroyed.
+
+### 19.5 Files modified
+
+| Path | Change |
+|---|---|
+| `tests/test_admin_enrollment_postgres.py` | Two head assertions use `HEAD_REVISION`. |
+| `tests/test_invite_login_postgres.py` | `HEAD = HEAD_REVISION`. |
+| `tests/test_telegram_active_conversations_postgres.py` | `HEAD = HEAD_REVISION`; historical-0010 turn-request seed via `raw_insert`/`turn_row`; imports extended. |
+| `docs/product/PP-01-A2-1_Implementation_Record.md` | Header pointer and this section. |
+| `docs/STATUS.md` | CI-FIX-01 entry. |
+
+No production source, ORM model, schema, migration, CI workflow, deployment asset or
+configuration was modified.
+
+### 19.6 Status
+
+**CI-FIX-01 COMPLETE — READY FOR OWNER-CONTROLLED COMMIT.**
+
+**EXECUTION COMPLIANCE: PASS.**
+
+CI is **not** declared PASS: the correction is uncommitted, and a new Owner-controlled CI run
+is required to confirm it. Production remains `9c03b75f9815`, PostgreSQL 16.15, schema
+`0014_user_measure_overrides`; migration 0015 exists only in the working tree. All §18.5
+release gates remain open and unchanged.
