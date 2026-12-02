@@ -70,6 +70,14 @@ as a whole before it leaves that boundary. Every unexpected B2 failure writes on
 diagnostic event (fixed stage, exception class, position, correlation id) and nothing from
 the recipe or the person; a failing logging handler is confined too. Nothing here writes,
 caches or calls a provider.
+
+PP-01-A2-2 (`measure_block_for_recipe`) exposes that same composition to the recipe-read
+surface of a stored conversation recipe. Both public wrappers call one binding-free
+internal composer (`_compose_annotations`): the Favorites wrapper adds `favorite_version`,
+the Reader wrapper adds `recipe_identity` (conversation, message and position), and no
+surface binding exists inside the shared composer. The Reader block keeps
+`schema_version: 2` and never carries a favorite version; it is not a variant of the
+Favorites contract but a separate, explicitly bound one.
 """
 
 from __future__ import annotations
@@ -82,6 +90,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any, Optional, Sequence, Union
+from uuid import UUID
 
 from house_helper.core.ingredient_reference import (
     DEFAULT_REGISTRY,
@@ -116,7 +125,7 @@ from house_helper.core.provenance import (
     TermProvenanceStatus,
     audit_source_provenance,
 )
-from house_helper.core.recipes import MAX_STEP_LENGTH, MAX_STEPS
+from house_helper.core.recipes import MAX_RECIPES_PER_REPLY, MAX_STEP_LENGTH, MAX_STEPS
 from house_helper.core.step_scan import (
     MAX_SPANS_PER_RECIPE,
     MAX_SPANS_PER_STEP,
@@ -1876,6 +1885,120 @@ def _mass_conversions_block(
         return _failed_mass_section(None)
 
 
+def _checked_sequences(
+    ingredients: Optional[Sequence[object]], steps: Optional[Sequence[str]]
+) -> None:
+    """The released sequence-type rule, validated but not materialized.
+
+    Shared by both public wrappers, so the Favorites and Reader surfaces refuse the same
+    inputs with the same TypeError: a bare string (which would iterate as characters), a
+    bytes object or any other non-sequence. None is an empty sequence.
+
+    It is deliberately separated from the tuple materialization below: the released
+    Favorites order validates both sequences, then the reference registry, and only then
+    iterates the sequences. A sequence whose iteration has an observable effect (or
+    raises) must therefore be reached only after an invalid registry has already refused
+    the call, exactly as before the shared composer was extracted.
+    """
+    for name, value in (("ingredients", ingredients), ("steps", steps)):
+        if value is not None and (
+            isinstance(value, (str, bytes)) or not isinstance(value, Sequence)
+        ):
+            raise TypeError(f"{name} must be a sequence or None")
+
+
+def _materialized(
+    ingredients: Optional[Sequence[object]], steps: Optional[Sequence[str]]
+) -> tuple[tuple[object, ...], tuple[str, ...]]:
+    """The two sequences as the tuples a composition reads (None is an empty sequence).
+
+    Called after `_checked_sequences` and `_checked_registry`, which is the released
+    validation order: iteration is the step that can run user-supplied code, so it comes
+    last of the input checks.
+    """
+    return tuple(ingredients or ()), tuple(steps or ())
+
+
+def _checked_registry(reference_registry: object) -> None:
+    """The test seam's own type rule, shared by both wrappers."""
+    if reference_registry is not None and not isinstance(
+        reference_registry, ReferenceRegistry
+    ):
+        raise TypeError("reference_registry must be a ReferenceRegistry or None")
+
+
+def _clarification(
+    source_glass_ml: Optional[Union[int, Fraction]]
+) -> Optional[Union[int, Fraction]]:
+    """The request's temporary source-glass clarification, validated by the core's fence.
+
+    None stays None (an undeclared source glass is never defaulted); anything else is
+    checked by MeasureVolumes' own rule, exactly as the released surfaces do.
+    """
+    return None if source_glass_ml is None else _checked_source_glass(source_glass_ml)
+
+
+def _compose_annotations(
+    items: tuple[object, ...],
+    texts: tuple[str, ...],
+    target: MeasureVolumes,
+    clarification: Optional[Union[int, Fraction]],
+    reference_registry: Optional[ReferenceRegistry],
+    correlation_id: Optional[str],
+) -> dict[str, Any]:
+    """Every schema_version 2 field the two surfaces share, composed exactly once.
+
+    This is the single composition: the B1/B1.1 ingredient and step arrays, the stage-A
+    provenance audit, the analysis summary and the B2 mass-conversion extension, with the
+    resolved target and the clarification echo. No surface binding (`favorite_version`, or
+    the Reader's recipe identity) is known here or produced here, so a wrapper cannot obtain
+    a fabricated other-surface value: each adds only its own binding to this result and
+    changes none of these fields. The three domains keep failing independently, exactly as
+    they did when this code lived in `measure_block_v2`.
+    """
+    omissions = _Omissions()
+    ingredient_payload, source_glass_required = _ingredient_annotations(
+        items, target, clarification, omissions
+    )
+    provenance = _provenance_block(items, omissions)
+    scanned = _scan_steps(texts, items, omissions)
+    if scanned is None:
+        # The whole step pass failed: nothing is annotated, and no per-step retry is
+        # attempted. Ingredient conversions and provenance are unaffected (15.6.4).
+        step_payload: list[dict[str, Any]] = []
+        spans_emitted = 0
+        steps_failed = True
+        steps_source_glass_required = False
+    else:
+        entries, steps_source_glass_required = scanned
+        step_payload, spans_emitted, steps_failed = _step_annotations(
+            entries, target, clarification, omissions
+        )
+    analysis = _analysis_block(
+        provenance["status"], steps_failed, spans_emitted, omissions
+    )
+    operation_id = _operation_correlation_id(correlation_id)
+    return {
+        "target": {
+            "glass_ml": _whole(target.glass_ml),
+            "teaspoon_ml": _whole(target.teaspoon_ml),
+            "tablespoon_ml": _whole(target.tablespoon_ml),
+        },
+        "source_glass_ml": None if clarification is None else _whole(clarification),
+        "source_glass_required": source_glass_required,
+        "steps_source_glass_required": steps_source_glass_required,
+        "ingredients": ingredient_payload,
+        "steps": step_payload,
+        "provenance": provenance,
+        "analysis": analysis,
+        # The B2 extension is computed last and confined to its own section, so it cannot
+        # change any released field above it. Registry acquisition happens inside it.
+        "mass_conversions": _mass_conversions_block(
+            items, target, reference_registry, operation_id
+        ),
+    }
+
+
 def measure_block_v2(
     ingredients: Optional[Sequence[object]],
     steps: Optional[Sequence[str]],
@@ -1910,6 +2033,12 @@ def measure_block_v2(
     `incomplete` and never a false `complete`; ingredient hints, provenance, the recipe and
     the HTTP response are untouched.
     """
+    # The released validation order is preserved exactly: the target, then the positive
+    # favorite version, then the sequence types, then the registry seam, then the
+    # sequences are materialized. Both wrappers share the sequence, registry and
+    # materialization rules; only the binding check differs. Materialization is separate
+    # from the type check so an invalid registry is refused before either sequence is
+    # iterated (Teya IM-F06).
     if not isinstance(target, MeasureVolumes):
         raise TypeError("target must be a MeasureVolumes")
     if (
@@ -1918,62 +2047,98 @@ def measure_block_v2(
         or favorite_version < 1
     ):
         raise TypeError("favorite_version must be a positive integer")
-    for name, value in (("ingredients", ingredients), ("steps", steps)):
-        if value is not None and (
-            isinstance(value, (str, bytes)) or not isinstance(value, Sequence)
-        ):
-            raise TypeError(f"{name} must be a sequence or None")
-    if reference_registry is not None and not isinstance(
-        reference_registry, ReferenceRegistry
-    ):
-        raise TypeError("reference_registry must be a ReferenceRegistry or None")
-    items = tuple(ingredients or ())
-    texts = tuple(steps or ())
-    clarification = (
-        None if source_glass_ml is None else _checked_source_glass(source_glass_ml)
-    )
-
-    omissions = _Omissions()
-    ingredient_payload, source_glass_required = _ingredient_annotations(
-        items, target, clarification, omissions
-    )
-    provenance = _provenance_block(items, omissions)
-    scanned = _scan_steps(texts, items, omissions)
-    if scanned is None:
-        # The whole step pass failed: nothing is annotated, and no per-step retry is
-        # attempted. Ingredient conversions and provenance are unaffected (15.6.4).
-        step_payload: list[dict[str, Any]] = []
-        spans_emitted = 0
-        steps_failed = True
-        steps_source_glass_required = False
-    else:
-        entries, steps_source_glass_required = scanned
-        step_payload, spans_emitted, steps_failed = _step_annotations(
-            entries, target, clarification, omissions
-        )
-    analysis = _analysis_block(
-        provenance["status"], steps_failed, spans_emitted, omissions
-    )
-    operation_id = _operation_correlation_id(correlation_id)
+    _checked_sequences(ingredients, steps)
+    _checked_registry(reference_registry)
+    items, texts = _materialized(ingredients, steps)
+    clarification = _clarification(source_glass_ml)
+    # The surface binding is added here and only here: the shared composer never sees a
+    # favorite version, and this wrapper never sees a recipe identity.
     return {
         "schema_version": SCHEMA_VERSION,
         "favorite_version": favorite_version,
-        "target": {
-            "glass_ml": _whole(target.glass_ml),
-            "teaspoon_ml": _whole(target.teaspoon_ml),
-            "tablespoon_ml": _whole(target.tablespoon_ml),
-        },
-        "source_glass_ml": None if clarification is None else _whole(clarification),
-        "source_glass_required": source_glass_required,
-        "steps_source_glass_required": steps_source_glass_required,
-        "ingredients": ingredient_payload,
-        "steps": step_payload,
-        "provenance": provenance,
-        "analysis": analysis,
-        # The B2 extension is computed last and confined to its own section, so it cannot
-        # change any released field above it. Registry acquisition happens inside it.
-        "mass_conversions": _mass_conversions_block(
-            items, target, reference_registry, operation_id
+        **_compose_annotations(
+            items, texts, target, clarification, reference_registry, correlation_id
+        ),
+    }
+
+
+def _recipe_identity(
+    conversation_id: object, message_id: object, position: object
+) -> dict[str, Any]:
+    """The Reader's binding: the resolved identity of one stored recipe.
+
+    The values are the ones the authoritative read resolved, not request text, so the
+    conversation must already be a UUID (the parsed path identifier), the message id a
+    positive integer, and the position one of the protocol's recipe positions (0 to
+    MAX_RECIPES_PER_REPLY - 1). Anything else is a programming error and a TypeError,
+    never a guessed or repaired identity.
+
+    This is the existing recipe-read identity domain, not the A2-1 bound-chat transport
+    domain: ordinary recipe reading accepts any stored message id the authoritative read
+    resolved, including one above the JavaScript safe-integer bound that A2-1 binding and
+    transport use. The HTTP path's digit grammar is not re-imposed here -- the endpoint
+    has already validated it -- so the pure composer checks only the semantic identity.
+    The result holds exactly the three members of the frozen contract.
+    """
+    if not isinstance(conversation_id, UUID):
+        raise TypeError("conversation_id must be the resolved conversation's UUID")
+    if isinstance(message_id, bool) or not isinstance(message_id, int) or message_id < 1:
+        raise TypeError("message_id must be a positive integer")
+    if (
+        isinstance(position, bool)
+        or not isinstance(position, int)
+        or not 0 <= position < MAX_RECIPES_PER_REPLY
+    ):
+        raise TypeError("position must be an integer within the recipe positions")
+    return {
+        "conversation_id": str(conversation_id),
+        "message_id": message_id,
+        "position": position,
+    }
+
+
+def measure_block_for_recipe(
+    ingredients: Optional[Sequence[object]],
+    steps: Optional[Sequence[str]],
+    target: MeasureVolumes,
+    *,
+    conversation_id: object,
+    message_id: object,
+    position: object,
+    source_glass_ml: Optional[Union[int, Fraction]] = None,
+    reference_registry: Optional[ReferenceRegistry] = None,
+    correlation_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """The additive `schema_version: 2` measures block of one stored conversation recipe.
+
+    The Reader's surface of the same composition the Favorites detail carries: every
+    field is produced by the one shared composer (`_compose_annotations`), so the
+    arithmetic, capacities, statuses, provenance, analysis, step scanning and mass
+    conversion are the released ones, never a second implementation. The only difference
+    is the binding: this block is bound to the full resolved recipe identity
+    (`recipe_identity`: conversation, message and position) instead of a favorite
+    version, and it therefore never carries `favorite_version`.
+
+    `conversation_id` must be the conversation UUID the authoritative recipe read
+    resolved, `message_id` and `position` the stored recipe's own values. The block is
+    read-only like the Favorites one: nothing is written, cached or called.
+    """
+    # The Favorites wrapper's order, with the Reader's own binding check where the
+    # favorite version sits: target, binding, sequence types, registry, materialization,
+    # clarification. The Reader's binding is the recipe identity, and its bounds are the
+    # stored identity's own (see `_recipe_identity`).
+    if not isinstance(target, MeasureVolumes):
+        raise TypeError("target must be a MeasureVolumes")
+    identity = _recipe_identity(conversation_id, message_id, position)
+    _checked_sequences(ingredients, steps)
+    _checked_registry(reference_registry)
+    items, texts = _materialized(ingredients, steps)
+    clarification = _clarification(source_glass_ml)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "recipe_identity": identity,
+        **_compose_annotations(
+            items, texts, target, clarification, reference_registry, correlation_id
         ),
     }
 
@@ -1999,6 +2164,7 @@ __all__ = [
     "conversion_json",
     "convert_ingredient",
     "measure_block",
+    "measure_block_for_recipe",
     "measure_block_v2",
     "volumes",
 ]

@@ -35,6 +35,18 @@ position, and gets the stored validated fields (title, servings, ingredients, st
 no prose parsing and no provider call. It is the same recipe the creation route copies;
 a message with no accepted recipe at that position is "recipe_not_found".
 
+Household measures (PP-01-A2-2). The draft read also accepts `?measures=1`: exactly that
+string, exactly once. Any other presence of the parameter is HTTP 400 "invalid_query",
+whatever the feature flags say. With the Recipe Reader on, the answer additionally carries
+`measures` -- the signed-in person's composed annotations, bound to the full resolved
+recipe identity (conversation, message and position) -- and `measures_status`:
+"available", or "composition_failed" with `measures` null when the pure composition fails
+recoverably. With the Reader off, a valid opt-in answers the same canonical recipe with
+`measures` null and `measures_status` "reader_disabled", without reading the profile
+(D-1 graceful degradation). `?source_glass_ml=<50..1000>` is interpreted only under a valid
+opt-in and applies to that answer alone. A default read is exactly what it always was: no
+measure fields, no profile read, every other query parameter ignored.
+
 Saving a list (POST). The header `Idempotency-Key` (1 to 128 printable ASCII characters,
 not starting with "tg-", as for a message) is required. The body names its source and
 the draft's initial item states, and NOTHING ELSE:
@@ -85,6 +97,7 @@ No model is called anywhere here: a list is copied from rows that already exist,
 draft's states are the person's own selections.
 """
 
+import logging
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -95,7 +108,12 @@ from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 
 from house_helper.core.recipes import MAX_INGREDIENTS, MAX_RECIPES_PER_REPLY
-from house_helper.persistence import favorites, message_recipes, shopping_lists
+from house_helper.persistence import (
+    favorites,
+    message_recipes,
+    profile as profile_store,
+    shopping_lists,
+)
 from house_helper.persistence.authn import AuthenticatedSession
 from house_helper.persistence.conversations import ConversationNotFound
 from house_helper.persistence.message_recipes import MessageNotFound, RecipeNotFound
@@ -113,6 +131,7 @@ from house_helper.persistence.shopping_lists import (
     ShoppingListSummary,
     ShoppingListsFull,
 )
+from house_helper.web import measure_targets
 from house_helper.web.chat_api import (
     ChatRoute,
     _UUID,
@@ -126,6 +145,10 @@ from house_helper.web.chat_api import (
 from house_helper.web.database import WebDatabase
 from house_helper.web.dependencies import get_database
 from house_helper.web.diagnostics import ApiError
+# The clarification grammar and fence are the Favorites detail's, reused rather than
+# repeated: one `[0-9]{1,4}` value in 50--1000 mL, one occurrence, never persisted. A
+# second copy of that rule is exactly how the two surfaces would drift apart.
+from house_helper.web.favorites_api import _source_glass
 
 # The largest message id a path may name (the same bound as the history's ?before=).
 _MAX_MESSAGE_ID = 2**62
@@ -400,6 +423,111 @@ def _summary_json(found: ShoppingListSummary) -> dict[str, Any]:
     }
 
 
+# --- the Recipe Reader's measure opt-in (PP-01-A2-2) ---------------------------------------
+
+# The closed availability taxonomy of D-1. `available` means the composition block was
+# produced; it does not mean every individual amount was convertible.
+MEASURES_AVAILABLE = "available"
+MEASURES_COMPOSITION_FAILED = "composition_failed"
+MEASURES_READER_DISABLED = "reader_disabled"
+
+# The fixed, sanitized category of an unexpected whole-composition failure's diagnostic:
+# a word of this module's own, never the exception, the recipe or the person.
+_MEASURE_COMPOSITION_CATEGORY = "recipe_measures_composition"
+
+logger = logging.getLogger(__name__)
+
+
+def _measures_opt_in(request: Request) -> bool:
+    """Whether the request asks for measures: exactly one `measures=1`.
+
+    The accepted value is the exact string "1". The parameter present with any other value
+    (empty, "0", "true", "01") or repeated is 400 invalid_query, decided before any lookup
+    and independently of the feature flags, so a malformed request is refused even while
+    the Reader is off.
+    """
+    values = request.query_params.getlist("measures")
+    if not values:
+        return False
+    if len(values) != 1 or values[0] != "1":
+        raise ApiError("invalid_query")
+    return True
+
+
+def _stored_recipe_json(stored: message_recipes.StoredRecipe) -> dict[str, Any]:
+    """The canonical recipe read: the stored validated fields, and nothing else."""
+    return {
+        "message_id": stored.message_id,
+        "position": stored.position,
+        "title": stored.title,
+        "servings": stored.servings,
+        "ingredients": [
+            {"name": ingredient.name, "amount": ingredient.amount}
+            for ingredient in stored.ingredients
+        ],
+        "steps": list(stored.steps),
+    }
+
+
+def _log_composition_failure(correlation_id: Optional[str]) -> None:
+    """One diagnostic event for an unexpected whole-composition failure, and nothing else.
+
+    The correlation id is the server's own (made by ChatRoute for this request, never the
+    client's) and the category is a fixed word: no exception message or traceback, no
+    recipe text, no profile value and no account identifier is written. Logging is best
+    effort, so a failing handler cannot turn a readable recipe into a failure.
+    """
+    try:
+        logger.warning(
+            "Recipe measure composition failed: category=%s correlation_id=%s",
+            _MEASURE_COMPOSITION_CATEGORY,
+            correlation_id or "-",
+        )
+    except Exception:
+        pass
+
+
+def _recipe_measures(
+    session: Any,
+    user_id: UUID,
+    stored: message_recipes.StoredRecipe,
+    conversation_id: UUID,
+    *,
+    source_glass_ml: Optional[int] = None,
+    correlation_id: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """The person's target measures applied to this stored recipe, or None on failure.
+
+    The capacities come from the signed-in person's own profile, never from the request.
+    The block is bound to the resolved and authorized recipe identity, so a client can
+    reject an answer that belongs to another recipe. `ProfileNotFound` is deliberately not
+    caught: no user record is the existing authentication answer (401 not_authenticated),
+    not a personalization failure, and a database error keeps the route's own mapping.
+    Only the pure effective-measure resolution and the composition are confined, so a
+    recoverable failure leaves the canonical recipe readable with `measures: null` (D-1).
+    """
+    profile = profile_store.get_profile(session, user_id)
+    try:
+        target = measure_targets.volumes(
+            profile.measures.glass_ml,
+            profile.measures.teaspoon_ml,
+            profile.measures.tablespoon_ml,
+        )
+        return measure_targets.measure_block_for_recipe(
+            stored.ingredients,
+            stored.steps,
+            target,
+            conversation_id=conversation_id,
+            message_id=stored.message_id,
+            position=stored.position,
+            source_glass_ml=source_glass_ml,
+            correlation_id=correlation_id,
+        )
+    except Exception:
+        _log_composition_failure(correlation_id)
+        return None
+
+
 # --- the routes --------------------------------------------------------------------------
 
 
@@ -412,35 +540,81 @@ async def read_recipe(
     current: AuthenticatedSession = Depends(authenticated),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
-    """One structured recipe of the user's unexpired assistant message, for a draft."""
+    """One structured recipe of the user's unexpired assistant message, for a draft.
+
+    A default read is the canonical stored recipe, exactly as it always was. A valid
+    `?measures=1` opt-in adds the person's composed measures when the Recipe Reader is on;
+    with the Reader off, or after a recoverable composition failure, the canonical recipe
+    is still served and `measures_status` says which of the two it was.
+    """
+    # The Scope Lock's precedence: the path identifiers, then the opt-in, then the optional
+    # clarification -- all before any lookup, so a malformed request reads nothing at all.
+    # A malformed path identifier is therefore answered before the query grammar is even
+    # examined, and a malformed opt-in before the conversation's existence is checked.
+    # A malformed opt-in is decided regardless of the feature flags.
     wanted_conversation = _conversation_id(conversation_id)
     wanted_message = _message_id(message_id)
     wanted_position = _position(position)
+    wants_measures = _measures_opt_in(request)
+    # Interpreted (and validated) only after a valid opt-in; without one the parameter is
+    # ignored, malformed values included.
+    source_glass_ml = _source_glass(request) if wants_measures else None
     now = request.app.state.clock()
-    with _errors():
-        stored = await database.run(
-            lambda session: message_recipes.get_recipe_in_conversation(
+    correlation_id = getattr(request.state, "correlation_id", None)
+
+    def read(session: Any):
+        # The one authoritative ownership-scoped read; the profile and the composition
+        # only ever follow it, so an ineligible recipe can never reach either.
+        stored = message_recipes.get_recipe_in_conversation(
+            session,
+            current.user_id,
+            wanted_conversation,
+            wanted_message,
+            wanted_position,
+            now=now,
+        )
+        if not wants_measures:
+            # A default read: step 8 returns before the Reader flag is ever evaluated.
+            return stored, None, False
+        # Steps 9-11, and only after a valid opt-in resolved an authorized, valid stored
+        # recipe: the Reader flag is evaluated here, once, and its value both decides
+        # whether composition happens and is returned for the availability status (it is
+        # not read a second time when the response is built). A failed lookup above never
+        # reaches this line.
+        if not request.app.state.settings.recipe_reader:
+            # Reader-disabled opt-in: no profile lookup, no composition (D-1).
+            return stored, None, False
+        return (
+            stored,
+            _recipe_measures(
                 session,
                 current.user_id,
+                stored,
                 wanted_conversation,
-                wanted_message,
-                wanted_position,
-                now=now,
-            )
+                source_glass_ml=source_glass_ml,
+                correlation_id=correlation_id,
+            ),
+            True,
         )
-    return JSONResponse(
-        {
-            "message_id": stored.message_id,
-            "position": stored.position,
-            "title": stored.title,
-            "servings": stored.servings,
-            "ingredients": [
-                {"name": ingredient.name, "amount": ingredient.amount}
-                for ingredient in stored.ingredients
-            ],
-            "steps": list(stored.steps),
-        }
-    )
+
+    try:
+        with _errors():
+            stored, measures, compose = await database.run(read)
+    except profile_store.ProfileNotFound:
+        # The existing authentication mapping: no such user record is not a
+        # personalization failure that graceful degradation may conceal.
+        raise ApiError("not_authenticated") from None
+
+    body = _stored_recipe_json(stored)
+    if wants_measures:
+        body["measures"] = measures
+        if not compose:
+            body["measures_status"] = MEASURES_READER_DISABLED
+        elif measures is None:
+            body["measures_status"] = MEASURES_COMPOSITION_FAILED
+        else:
+            body["measures_status"] = MEASURES_AVAILABLE
+    return JSONResponse(body)
 
 
 @router.get("/shopping-lists")

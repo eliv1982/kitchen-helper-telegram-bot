@@ -663,6 +663,101 @@ deployment or release, and creates no new general Engineering Playbook rule.
   any provider, deployment, activation or release; any change to KHD-50, KHD-62–KHD-70 or
   the A2-1 contract.
 
+## Teya technical disposition — PP-01-A2-2 Recipe Read & Measures technical acceptance (2026-12-02)
+
+**TECHNICAL DISPOSITION — AT THE TIME RECORDED, NOT AN OWNER DECISION; NO KHD IDENTIFIER WAS ASSIGNED.** This
+section records the Teya technical acceptance of the PP-01-A2-2 server contract and the
+required A2-3 identity-domain handoff. When recorded it was **not** an Owner decision and
+must not be read as one. The decision-register convention assigns KHD identifiers only to
+accepted Owner decisions. This technical disposition is preserved as the distinct prior
+technical event; the Owner subsequently granted implementation acceptance on 2026-12-02,
+registered below as **KHD-73**. That later acceptance does not retroactively change this
+section's historical character.
+
+**Accepted implementation and verification evidence.** At the time of this technical
+disposition the PP-01-A2-2 implementation was
+TECHNICAL ACCEPT / INDEPENDENT AUDIT CLOSED / FINAL OFFLINE REGRESSION PASS / OWNER
+ACCEPTANCE PENDING; that pending Owner acceptance was subsequently granted as **KHD-73**
+(2026-12-02). The final independent re-audit **V-07B-R2** returned ACCEPT WITH
+NON-BLOCKING NOTES (execution compliance PASS), and the final-candidate full offline
+regression **V-07A-R1** returned **12484 passed, 555 skipped, 0 failures, 0 errors, exit
+code 0**, with four of four candidate SHA-256 fingerprints matching before and after. The
+complete record is
+[`docs/product/PP-01-A2-2_Implementation_Record.md`](product/PP-01-A2-2_Implementation_Record.md).
+
+**Independent closure of all findings.** All eight Teya findings (**TEYA-IM-F01…F08**) and
+all six V-07B-R1 findings (**V07B-R1-F01…F06**; two MAJOR, four MINOR) are VERIFIED / CLOSED;
+**AC-01…AC-17** are independently VERIFIED. Among the six V-07B-R1 findings,
+**V07B-R1-F01** was the only established production-code defect (the Reader identity-domain
+restriction); **V07B-R1-F02** was missing Owner evidence; **V07B-R1-F03…F06** were
+verification-only gaps. This does not make V07B-R1-F01 the only production-code issue in the
+whole implementation and remediation history: **TEYA-IM-F06** (released Favorites validation
+and materialization precedence) and **TEYA-IM-F07** (premature Reader-flag evaluation
+relative to the authoritative lookup and default-return boundary) identified production-code
+corrections made in IM-01-R1. TEYA-V07-N01 is not a separate production defect and is closed
+for the A2-2 server contract.
+
+**Identity-domain distinction.** The A2-1 safe-integer bound of `2**53 - 1` governs
+bound-chat transport and durable binding. The recipe-read HTTP identity domain is different:
+one to eighteen ASCII decimal digits, numeric ceiling `2**62`, effective maximum accepted
+path identity `999999999999999999`. A2-2 must not transfer the A2-1 transport bound into
+Reader composition; the Reader wrapper validates the resolved conversation UUID, a positive
+non-boolean message ID and a non-boolean recipe position 0–4 (reusing
+`core.recipes.MAX_RECIPES_PER_REPLY`) without changing the endpoint's eligibility rules or
+any JSON field name or type.
+
+**Frozen server contract preserved.** The default six-field response, the exact single
+`measures=1` opt-in, the optional source-glass clarification, the closed D-1 status taxonomy
+(`available`, `composition_failed`, `reader_disabled`), the one binding-free composer with
+the unchanged public Favorites entry point `measure_block_v2` and a separate Reader wrapper,
+effective-profile targets and account isolation, safe diagnostics and non-mutation are
+preserved and unchanged from the frozen Scope Lock v1.0 (KHD-71, KHD-72).
+
+**Mandatory A2-3 precision adjudication.** Before A2-3 frontend implementation, the
+JavaScript numeric precision of recipe identities must be explicitly adjudicated: standard
+`Number` cannot represent every integer above `2**53 - 1`, so the client must prevent silent
+precision loss, numeric aliasing between distinct messages, incorrect annotation binding,
+incorrect recipe selection and acceptance of a stale or mismatched response. A2-3 must also
+verify Reader active state, full recipe identity, effective target measures, source-glass
+echo, current request sequence and captured versus current `profileRevision`. Favorites
+version must not substitute for Reader identity and freshness. No new wire representation,
+string identifier protocol or server-side ceiling is preselected here; any change to the
+frozen contract requires explicit Owner authorization.
+
+**Accepted non-blocking evidence limitations.** Direct ORM insertion for the large-identity
+fixture; diagnostics bounded by captured pytest records; Git scope established at the Owner
+capture point; fingerprints limited to four files; an in-process network guard rather than an
+OS sandbox; a non-enumerated skip breakdown; existing Telegram asyncio warnings outside A2-2
+scope; and outstanding PostgreSQL execution. These were accepted as non-blocking and create
+no new remediation work.
+
+**Pending and excluded.** Owner implementation acceptance was granted on 2026-12-02 as
+**KHD-73** (below). Owner Git staging/commit/push, a fresh implementation CI run and
+PostgreSQL candidate verification through the established CI pipeline remain pending.
+**Release authorization is explicitly excluded:** implementation acceptance is not
+authorization for activation, migration, deployment or release, the seven separate release
+gates remain open, no HH-REL-01 exception is inherited, and Production remains
+`9c03b75f9815` at PostgreSQL 16.15, schema `0014_user_measure_overrides`, with migration 0015
+applied to no Production database. A2-3 and A2-4 remain NOT AUTHORIZED / NOT IMPLEMENTED.
+
+### Owner decision — KHD-73 PP-01-A2-2 Recipe Read & Measures Implementation Acceptance (2026-12-02)
+
+**Approval source.** The Owner's explicit statement of 2026-12-02: "KHD-73 — OWNER ACCEPT. I
+accept the PP-01-A2-2 implementation on the proposed conditions, including the documentary
+corrections and mandatory A2-3 handoff. Proceed." (supplied English rendering of the
+Owner's acceptance).
+
+| ID | Decision | Status |
+|---|---|---|
+| **KHD-73** | **PP-01-A2-2 Recipe Read & Measures — implementation acceptance.** (1) The Owner accepts the PP-01-A2-2 implementation within the Owner-accepted, frozen Scope Lock v1.0 on the proposed conditions. (2) Accepted evidence: the independent V-07B-R2 audit and the independent closure of all fourteen technical findings (eight TEYA-IM-F01…F08 and six V07B-R1-F01…F06); independent verification of AC-01…AC-17; the final offline regression 12484 passed / 555 skipped / 0 failures / 0 errors / exit code 0; the identity of the four SHA-256-fingerprinted candidate files; the accepted non-blocking evidence limitations; the distinction between the A2-1 bound-chat identity domain (`2**53 - 1`) and the A2-2 recipe-read identity domain (1–18 ASCII digits, ceiling `2**62`, effective maximum `999999999999999999`); and the mandatory A2-3 JavaScript numeric-precision adjudication and freshness handoff. (3) The Owner accepts the four DC-02 documentary corrections: DC-F01 historical finding classification; DC-F02 identity-defect attribution; DC-F03 acceptance-criteria evidence traceability; DC-F04 AC-08 and AC-11 contract wording. (4) **Closure conditions:** completion and acceptance of the DC-02 documentary corrections; registration of KHD-73; Owner-controlled staging, commit and push; and a successful implementation CI run, including PostgreSQL candidate verification. (5) **Explicit exclusions:** no Production migration, feature activation, deployment or release; no waiver of PostgreSQL verification or of any of the seven release gates; no A2-3 or A2-4 implementation; and no adoption of the proposed Engineering Playbook rules. A2-3 and A2-4 remain NOT AUTHORIZED. | **ACCEPTED — Owner-approved 2026-12-02 (KHD-73 OWNER ACCEPT); implementation acceptance only — commit, push, CI, PostgreSQL verification and release remain pending** |
+
+**Decision substance and preserved boundaries.** The accepted scope is the PP-01-A2-2 server
+contract only. The frozen Scope Lock v1.0, the identification of the four implementation
+candidate files, all seventeen acceptance-criteria VERIFIED dispositions, all fourteen
+finding closures, the historical execution FAIL dispositions and the accepted non-blocking
+evidence limitations are unchanged. **PostgreSQL verification remains NOT EXECUTED.** KHD-71
+and KHD-72 are unchanged and are not rewritten by this decision.
+
 ## Change discipline
 
 Add a new decision (date, rationale, alternatives and approval source) only after an actual decision. For a change to an earlier decision, reference its ID and record the replacement instead of silently rewriting history. Link full Stage 2A/2B originals when recovered.
