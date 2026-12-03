@@ -758,6 +758,42 @@ finding closures, the historical execution FAIL dispositions and the accepted no
 evidence limitations are unchanged. **PostgreSQL verification remains NOT EXECUTED.** KHD-71
 and KHD-72 are unchanged and are not rewritten by this decision.
 
+*[Updated 2026-12-03: the deferred A2-2 historical registration is completed from
+Owner-confirmed evidence — implementation and documentary closure accepted; commit
+`1f65a4b`; GitHub Actions CI **#110 PASS**, 34m18s; DC-02 accepted; AC-01…AC-17 verified;
+V-07A-R1 12,484 passed / 555 skipped / 0 failures / 0 errors; four candidate SHA-256
+fingerprints matched. No independent Git or CI verification is claimed. This update does
+not change the 2026-12-02 acceptance, the decision content or the evidence recorded above;
+the implementation is not deployed and Production remains at schema `0014` with migration
+0015 unapplied.]*
+
+### Owner decision — KHD-74 PP-01-A2-3 WP-1 Bounded Normative Freeze Acceptance (2026-12-03)
+
+**Approval source.** The Owner's explicit statement of 2026-12-03: "OWNER ACCEPT — WP-1
+BOUNDED NORMATIVE FREEZE … I accept the WP-1 normative boundary prepared under OG-01, as
+identified in Scope §9.1 and the corresponding Contract and Architecture provisions. This
+acceptance applies exclusively to the verified WP-1 Server Identity Foundation normative
+requirements. IA-F03 remains MAJOR and OPEN. The affected WP-2 client-storage provisions
+remain NOT FROZEN. … No finding is waived or downgraded. This decision does not authorize
+implementation, persistence-helper modification, migration, activation, deployment or
+release." Authorization: `AUTHORIZE PP-01-A2-3 WP-1 BOUNDED NORMATIVE FREEZE AND
+DOCUMENTARY CLOSURE ONLY` (supplied English rendering of the Owner's decision).
+
+| ID | Decision | Status |
+|---|---|---|
+| **KHD-74** | **PP-01-A2-3 WP-1 Server Identity Foundation — bounded normative freeze.** (1) The Owner accepts the WP-1 normative boundary identified in Scope Lock §9.1.B and the corresponding Contract §18 and Architecture §16. (2) WP-1 normative requirements are FROZEN / OWNER ACCEPT. (3) The WP-2 storage portion affected by IA-F03 (Contract §11.2–§11.5; Architecture §8.3; Scope AC-08/10/11/12/23) remains NOT FROZEN. (4) IA-F03 remains MAJOR and OPEN with its three mandatory corrections; independent closure and explicit Owner acceptance are mandatory before WP-2 implementation. (5) No finding is waived or downgraded. (6) Implementation, persistence-helper modification, migration, activation, deployment and release are NOT AUTHORIZED; the A2-3 package remains NOT IMPLEMENTED / NOT RELEASED. (7) The 43 original substantive decisions, 39 findings and severities, 14 IPD ACs, 73 WP criteria (24/24/25) and the 21 route/method register are preserved; WP-1 → WP-2 → WP-3 → A2-4 and all seven release gates are unchanged. | **ACCEPTED — Owner-approved 2026-12-03 (KHD-74 OWNER ACCEPT); WP-1 normative freeze only — implementation, migration, deployment and release remain unauthorized** |
+
+**Governance labels and preserved boundaries.** OG-01 is the preparation-stage governance
+label for the gate-timing separation; it is not one of the 43 substantive decisions and is
+not a KHD. KHD-74 records the Owner's bounded freeze acceptance. KHD-74 is Owner normative
+acceptance only; source-implementation authorization, implementation acceptance and
+Production release authorization are separate decisions and none is recorded here. The
+freeze attaches only to the accepted WP-1 normative requirements; traceability and
+historical evidence records are not thereby made immutable implementation requirements.
+IA-F03, U-17, the conditional WP-2 stop requirement, the separate modification authorization
+for the conditional read-only persistence helper, and all release restrictions are preserved.
+No implementation acceptance or production release is recorded.
+
 ## Change discipline
 
 Add a new decision (date, rationale, alternatives and approval source) only after an actual decision. For a change to an earlier decision, reference its ID and record the replacement instead of silently rewriting history. Link full Stage 2A/2B originals when recovered.
