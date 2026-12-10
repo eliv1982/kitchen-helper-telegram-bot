@@ -794,6 +794,33 @@ IA-F03, U-17, the conditional WP-2 stop requirement, the separate modification a
 for the conditional read-only persistence helper, and all release restrictions are preserved.
 No implementation acceptance or production release is recorded.
 
+## Owner decision — PP-01-A2-3 WP-1 implementation acceptance (2026-12-10)
+
+The Owner explicitly ACCEPTED the PP-01-A2-3 WP-1 Server Identity Foundation
+implementation on 2026-12-10, following Teya technical acceptance, independent
+Candidate F verification and GitHub Actions CI #112. This is the documentary
+registration of that acceptance; the consolidated WP-1 acceptance and closure
+record is [`docs/architecture/PP-01-A2-3_WP1_Acceptance_Record_2026-12-10.md`](architecture/PP-01-A2-3_WP1_Acceptance_Record_2026-12-10.md).
+The acceptance is of the WP-1 implementation only. The A2-3 package remains
+NOT COMPLETE / NOT RELEASED; WP-2 is NOT AUTHORIZED; IA-F03 remains MAJOR
+OPEN and the WP-2 storage portion remains NOT FROZEN. No Production change,
+deployment, release, migration against a real database or activation is
+authorized.
+
+| ID | Decision | Status |
+|---|---|---|
+| **KHD-75** | **PP-01-A2-3 WP-1 Server Identity Foundation — implementation acceptance and documentary closure.** (1) The Owner accepts the WP-1 implementation at commit `2a88c3a27ba6b8f48df7db771ee989f539d00523` on `main`, committed and pushed. (2) Accepted evidence: Teya technical acceptance; independent static verification of Candidate F (16 files, manifest SHA-256 `a196baa346a7068ca1ff38e3b0007c051bd3db9b793343530ae09a61b87c2b34`); the Owner's index verification (9 byte-identical files, 7 CRLF-to-LF normalization-only differences, no substantive differences); CI #112 **SUCCESS** at 40m 12s, workflow-level only, with no individual job counts, skip dispositions or Python-version-specific results claimed; RV-01 legacy compatibility; RV-02 PostgreSQL runtime verification; OD-04 — Bounded RV-02 technical evidence acceptance and deferred current resource-safety verification, satisfied by the independently reviewed RV-03 executable inventory evidence; RV-03 final regression and its original single failure; RV03-F01 test-only correction; targeted verification of 66 successful executions across 65 unique nodes; five SQLite-only storage controls; AC-24 with 40 mappings and four independently verified supplemental HTTP scenarios; AC-16 Owner scope and index verification; AC-17 final CI #112 with the stated evidence-granularity limitation. (3) All 24 WP-1 acceptance criteria, `A3-WP1-AC-01…AC-24`, are accepted; their final dispositions and traceable evidence references are recorded in the consolidated acceptance and closure record. (4) The two AC-24 documentary corrections are accepted: row 38, durable reason `authorization_invalidated` with public code `recipe_authorization_expired`; row 40, historical RV-03 PostgreSQL provenance. (5) Historical technical and operational dispositions are preserved without retrospective reclassification, including the unresolved Favorite 69/68 attribution, the missing pre-edit Shopping fingerprint, startup operational violations, inventory evidence limitations, overwritten S1 logs, command-level retry and the AC24-EV-01 cleanup lifecycle nonconformance; accepted technical results are distinguished from operational deficiencies, and no accepted finding is reopened or re-verified. (6) **Forward boundaries:** WP-2 is NOT AUTHORIZED and may not start; IA-F03 remains MAJOR OPEN with its three mandatory corrections; the WP-2 storage portion remains NOT FROZEN; U-17, the five-code UI exemption and all seven release gates are preserved; Production is unchanged (`9c03b75f9815`, PostgreSQL 16.15, schema `0014_user_measure_overrides`, migration 0015 unapplied); the HH-REL-01 exception is not inherited. (7) The Engineering Retrospective and the Release Strategy Review remain separate upcoming activities; this decision makes no decision on either. (8) This is documentary closure and implementation acceptance only: it authorizes no deployment, release, migration, activation, provider call or Production access, and no Git operation beyond what the Owner has already controlled. | **ACCEPTED — Owner-recorded 2026-12-10; WP-1 OWNER ACCEPTED / DOCUMENTARY CLOSURE COMPLETE; WP-2 not authorized; not deployed or released** |
+
+### Why / alternatives / boundaries
+
+- **Acceptance is of the implementation, not of a release:** WP-1 is a server-side identity foundation; its acceptance closes the WP-1 gate and does not complete A2-3, which still requires WP-2, WP-3 and A2-4 under separate authorization.
+- **Workflow-level CI is recorded as workflow-level:** the Owner's screenshot establishes the workflow conclusion and duration, not per-job or per-version results. Recording more would overstate the evidence.
+- **Candidate identity is recorded by manifest and index:** the 16-file Candidate F and the 9/7/0 index comparison tie the accepted bytes to the implementation commit; normalization-only differences are not substantive differences.
+- **Historical deficiencies are not converted into technical findings or waived:** operational deficiencies remain operational, unresolved attributions remain unresolved, and no accepted finding is reopened.
+- **The WP-1 freeze is not enlarged:** KHD-74 and OG-01 remain the normative boundary; WP-2 storage is still unfrozen pending IA-F03, and WP-2 may not start on WP-1 acceptance alone.
+- **Not decided here:** any WP-2 or WP-3 authorization; any IA-F03 closure or waiver; any release, deployment or migration; any Engineering Retrospective or Release Strategy Review decision; any change to KHD-50 or the seven release gates.
+- **KHD-75 is an index label for an actual Owner decision:** the register's IDs are new index labels, not original ADR numbers; this entry records the Owner's 2026-12-10 acceptance and creates no substantive scope beyond it.
+
 ## Change discipline
 
 Add a new decision (date, rationale, alternatives and approval source) only after an actual decision. For a change to an earlier decision, reference its ID and record the replacement instead of silently rewriting history. Link full Stage 2A/2B originals when recovered.
