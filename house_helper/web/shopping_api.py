@@ -121,6 +121,7 @@ from house_helper.persistence.models import ShoppingListItemState
 from house_helper.persistence.shopping_lists import (
     IdempotencyKeyReused,
     InvalidShoppingList,
+    ShoppingItemPositionExhausted,
     ShoppingItemView,
     ShoppingListCompleted,
     ShoppingListDeleted,
@@ -131,7 +132,7 @@ from house_helper.persistence.shopping_lists import (
     ShoppingListSummary,
     ShoppingListsFull,
 )
-from house_helper.web import measure_targets
+from house_helper.web import identity_protocol, measure_targets
 from house_helper.web.chat_api import (
     ChatRoute,
     _UUID,
@@ -141,6 +142,11 @@ from house_helper.web.chat_api import (
     _timestamp,
     authenticated,
     authenticated_mutation,
+    exact_document,
+    exact_string_id,
+    guarded_resource_id,
+    identity_mutation,
+    identity_read,
 )
 from house_helper.web.database import WebDatabase
 from house_helper.web.dependencies import get_database
@@ -196,6 +202,13 @@ def _errors() -> Iterator[None]:
         raise ApiError("shopping_list_key_reused") from None
     except ShoppingListDeleted:
         raise ApiError("shopping_list_deleted") from None
+    except ShoppingItemPositionExhausted:
+        # RA02-06: the next append position would exceed the frozen ordinary item-position
+        # domain on this backend. No domain-specific public code exists; the existing
+        # sanitized internal error is used rather than redefining a business error.
+        raise ApiError(
+            "internal_error", category="ShoppingItemPositionExhausted"
+        ) from None
 
 
 # --- identifiers in the path -------------------------------------------------------------
@@ -213,13 +226,24 @@ def _item_id(raw: str) -> UUID:
     return UUID(raw)
 
 
-def _message_id(raw: str) -> int:
+def _message_id(raw: str, *, exact: bool = False) -> int:
+    if exact:
+        # Contract §3.5/§6.2: R canonical, no leading zeros, 18 digits max.
+        number = identity_protocol.canonical(raw, "R")
+        if number is None:
+            raise ApiError("message_not_found")
+        return number
     if _DIGITS.fullmatch(raw) is None or not 1 <= int(raw) <= _MAX_MESSAGE_ID:
         raise ApiError("message_not_found")
     return int(raw)
 
 
-def _position(raw: str) -> int:
+def _position(raw: str, *, exact: bool = False) -> int:
+    if exact:
+        # A single decoded digit 0-4: no leading zeros in exact mode.
+        if raw not in tuple(str(value) for value in range(MAX_RECIPES_PER_REPLY)):
+            raise ApiError("recipe_not_found")
+        return int(raw)
     if _DIGITS.fullmatch(raw) is None or not 0 <= int(raw) < MAX_RECIPES_PER_REPLY:
         raise ApiError("recipe_not_found")
     return int(raw)
@@ -278,7 +302,7 @@ def _item_states(value: object) -> dict[int, str]:
     return states
 
 
-def _creation(document: dict) -> _Creation:
+def _creation(document: dict, *, exact: bool = False) -> _Creation:
     source = document.get("source")
     if source == "message":
         allowed = {"source", "conversation_id", "message_id", "recipe_index", "item_states"}
@@ -296,7 +320,12 @@ def _creation(document: dict) -> _Creation:
         if not isinstance(conversation, str):
             raise ApiError("invalid_request", category="UnexpectedFields")
         conversation_id = _conversation_id(conversation)
-        message_id = _whole(document["message_id"], low=1, high=_MAX_MESSAGE_ID)
+        # Exact: the write source message is a canonical F string (Contract §3.9).
+        message_id = (
+            exact_string_id(document["message_id"], "F")
+            if exact
+            else _whole(document["message_id"], low=1, high=_MAX_MESSAGE_ID)
+        )
         recipe_index = _whole(
             document["recipe_index"], low=0, high=MAX_RECIPES_PER_REPLY - 1
         )
@@ -307,7 +336,13 @@ def _creation(document: dict) -> _Creation:
         message_id = None
         recipe_index = None
         favorite_id = _favorite_id(document["favorite_id"])
-        expected_version = _whole(document["expected_version"], low=1, high=2**62)
+        # OD-04: exact mode fences the Favorite snapshot version at 2147483647; legacy
+        # keeps the existing 2**62 parser and its conflict behavior.
+        expected_version = _whole(
+            document["expected_version"],
+            low=1,
+            high=2147483647 if exact else 2**62,
+        )
 
     states = _item_states(document.get("item_states"))
     return _Creation(
@@ -369,7 +404,11 @@ def _status_document(document: dict) -> str:
 # --- writing a response ------------------------------------------------------------------
 
 
-def _item_json(item: ShoppingItemView) -> dict[str, Any]:
+def _item_json(item: ShoppingItemView, *, exact: bool = False) -> dict[str, Any]:
+    if exact:
+        # RA02-06: exact output must not emit an out-of-domain stored position. The
+        # ordinary numeric item domain is 0..2147483647 (Contract §6.5), not recipe P.
+        identity_protocol.require_item_position(item.position)
     return {
         "id": str(item.id),
         "position": item.position,
@@ -381,13 +420,22 @@ def _item_json(item: ShoppingItemView) -> dict[str, Any]:
     }
 
 
-def _source_json(found: ShoppingListDetail) -> dict[str, Any]:
+def _source_json(found: ShoppingListDetail, *, exact: bool = False) -> dict[str, Any]:
     if found.source_kind == "message":
+        if exact:
+            # F02: the stored source write identity is F (1..2**62); the DB CHECK bounds
+            # only positivity, so exact output validates the frozen domain.
+            identity_protocol.require_projected_identity(found.source_message_id, "F")
         return {
             "kind": "message",
-            "message_id": found.source_message_id,
+            # Exact: the source write identity is an F canonical string (Contract §3.9).
+            "message_id": (
+                str(found.source_message_id) if exact else found.source_message_id
+            ),
             "recipe_index": found.source_recipe_index,
         }
+    if exact:
+        identity_protocol.require_returned_version(found.source_favorite_version)
     return {
         "kind": "favorite",
         "favorite_id": str(found.source_favorite_id),
@@ -395,15 +443,15 @@ def _source_json(found: ShoppingListDetail) -> dict[str, Any]:
     }
 
 
-def _detail_json(found: ShoppingListDetail) -> dict[str, Any]:
+def _detail_json(found: ShoppingListDetail, *, exact: bool = False) -> dict[str, Any]:
     return {
         "id": str(found.id),
         "title": found.title,
         "status": found.status,
-        "source": _source_json(found),
+        "source": _source_json(found, exact=exact),
         "created_at": _timestamp(found.created_at),
         "updated_at": _timestamp(found.updated_at),
-        "items": [_item_json(item) for item in found.items],
+        "items": [_item_json(item, exact=exact) for item in found.items],
     }
 
 
@@ -454,10 +502,14 @@ def _measures_opt_in(request: Request) -> bool:
     return True
 
 
-def _stored_recipe_json(stored: message_recipes.StoredRecipe) -> dict[str, Any]:
+def _stored_recipe_json(
+    stored: message_recipes.StoredRecipe, *, exact: bool = False
+) -> dict[str, Any]:
     """The canonical recipe read: the stored validated fields, and nothing else."""
     return {
-        "message_id": stored.message_id,
+        # Exact: the resolved recipe message is an R canonical string; position stays the
+        # JSON integer P (Contract §3.5).
+        "message_id": str(stored.message_id) if exact else stored.message_id,
         "position": stored.position,
         "title": stored.title,
         "servings": stored.servings,
@@ -467,6 +519,23 @@ def _stored_recipe_json(stored: message_recipes.StoredRecipe) -> dict[str, Any]:
         ],
         "steps": list(stored.steps),
     }
+
+
+def _exact_measures(block: dict[str, Any]) -> dict[str, Any]:
+    """The Reader measure block with its binding's message identity as an R string.
+
+    Only `recipe_identity.message_id` is an exact identity field here; the binding's
+    conversation is already a UUID string and its position stays a JSON integer P. The
+    composition output itself (schema v2, arithmetic, provenance) is unchanged.
+    """
+    adapted = dict(block)
+    identity = block.get("recipe_identity")
+    if isinstance(identity, dict) and "message_id" in identity:
+        adapted["recipe_identity"] = {
+            **identity,
+            "message_id": str(identity["message_id"]),
+        }
+    return adapted
 
 
 def _log_composition_failure(correlation_id: Optional[str]) -> None:
@@ -538,6 +607,7 @@ async def read_recipe(
     position: str,
     request: Request,
     current: AuthenticatedSession = Depends(authenticated),
+    identity: identity_protocol.Identity = Depends(identity_read),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
     """One structured recipe of the user's unexpired assistant message, for a draft.
@@ -553,8 +623,8 @@ async def read_recipe(
     # examined, and a malformed opt-in before the conversation's existence is checked.
     # A malformed opt-in is decided regardless of the feature flags.
     wanted_conversation = _conversation_id(conversation_id)
-    wanted_message = _message_id(message_id)
-    wanted_position = _position(position)
+    wanted_message = _message_id(message_id, exact=identity.exact)
+    wanted_position = _position(position, exact=identity.exact)
     wants_measures = _measures_opt_in(request)
     # Interpreted (and validated) only after a valid opt-in; without one the parameter is
     # ignored, malformed values included.
@@ -605,8 +675,10 @@ async def read_recipe(
         # personalization failure that graceful degradation may conceal.
         raise ApiError("not_authenticated") from None
 
-    body = _stored_recipe_json(stored)
+    body = _stored_recipe_json(stored, exact=identity.exact)
     if wants_measures:
+        if identity.exact and measures is not None:
+            measures = _exact_measures(measures)
         body["measures"] = measures
         if not compose:
             body["measures_status"] = MEASURES_READER_DISABLED
@@ -620,6 +692,7 @@ async def read_recipe(
 @router.get("/shopping-lists")
 async def list_shopping_lists(
     current: AuthenticatedSession = Depends(authenticated),
+    identity: identity_protocol.Identity = Depends(identity_read),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
     saved = await database.run(
@@ -632,9 +705,15 @@ async def list_shopping_lists(
 async def create_shopping_list(
     request: Request,
     current: AuthenticatedSession = Depends(authenticated_mutation),
+    identity: identity_protocol.Identity = Depends(identity_mutation),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
-    created = _creation(await _read_json_object(request))
+    created = _creation(
+        exact_document(
+            await _read_json_object(request, strict=identity.exact), identity
+        ),
+        exact=identity.exact,
+    )
     key = _idempotency_key(request)
     now = request.app.state.clock()
     with _errors():
@@ -654,7 +733,7 @@ async def create_shopping_list(
                 now=now,
             )
         )
-    body = {**_detail_json(saved.shopping_list), "created": saved.created}
+    body = {**_detail_json(saved.shopping_list, exact=identity.exact), "created": saved.created}
     if saved.created:
         return JSONResponse(body, status_code=201)
     return JSONResponse(
@@ -666,6 +745,7 @@ async def create_shopping_list(
 async def read_shopping_list(
     list_id: str,
     current: AuthenticatedSession = Depends(authenticated),
+    identity: identity_protocol.Identity = Depends(identity_read),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
     wanted = _list_id(list_id)
@@ -673,7 +753,7 @@ async def read_shopping_list(
         found = await database.run(
             lambda session: shopping_lists.get_list(session, current.user_id, wanted)
         )
-    return JSONResponse(_detail_json(found))
+    return JSONResponse(_detail_json(found, exact=identity.exact))
 
 
 @router.patch("/shopping-lists/{list_id}")
@@ -681,27 +761,38 @@ async def change_shopping_list_status(
     list_id: str,
     request: Request,
     current: AuthenticatedSession = Depends(authenticated_mutation),
+    identity: identity_protocol.Identity = Depends(identity_mutation),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
     wanted = _list_id(list_id)
-    status = _status_document(await _read_json_object(request))
-    now = request.app.state.clock()
-    with _errors():
-        found = await database.run(
-            lambda session: shopping_lists.set_status(
-                session, current.user_id, wanted, status=status, now=now
-            )
+    status = _status_document(
+        exact_document(
+            await _read_json_object(request, strict=identity.exact), identity
         )
-    return JSONResponse(_detail_json(found))
+    )
+    now = request.app.state.clock()
+
+    def changed(session):
+        found = shopping_lists.set_status(
+            session, current.user_id, wanted, status=status, now=now
+        )
+        # RA02-02: the complete exact detail projection is built before the transaction
+        # commits, so a deterministic invalid projection rolls the status change back.
+        return _detail_json(found, exact=identity.exact)
+
+    with _errors():
+        body = await database.run(changed)
+    return JSONResponse(body)
 
 
 @router.delete("/shopping-lists/{list_id}")
 async def delete_shopping_list(
     list_id: str,
     current: AuthenticatedSession = Depends(authenticated_mutation),
+    identity: identity_protocol.Identity = Depends(identity_mutation),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
-    wanted = _list_id(list_id)
+    wanted = guarded_resource_id(list_id, "shopping_list_not_found", identity)
     with _errors():
         await database.run(
             lambda session: shopping_lists.delete_list(session, current.user_id, wanted)
@@ -714,24 +805,38 @@ async def add_shopping_item(
     list_id: str,
     request: Request,
     current: AuthenticatedSession = Depends(authenticated_mutation),
+    identity: identity_protocol.Identity = Depends(identity_mutation),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
     wanted = _list_id(list_id)
-    document = _item_document(await _read_json_object(request))
-    now = request.app.state.clock()
-    with _errors():
-        item = await database.run(
-            lambda session: shopping_lists.add_item(
-                session,
-                current.user_id,
-                wanted,
-                name=document["name"],
-                amount=document.get("amount"),
-                state=document.get("state"),
-                now=now,
-            )
+    document = _item_document(
+        exact_document(
+            await _read_json_object(request, strict=identity.exact), identity
         )
-    return JSONResponse(_item_json(item), status_code=201)
+    )
+    now = request.app.state.clock()
+    # RA02-06: in exact mode the allocation must not persist a successor beyond the
+    # ordinary item-position maximum. The ceiling is applied inside the locked
+    # allocation transaction; legacy behavior is unchanged (no ceiling argument).
+    ceiling = identity_protocol.ITEM_POSITION_MAX if identity.exact else None
+
+    def added(session):
+        item = shopping_lists.add_item(
+            session,
+            current.user_id,
+            wanted,
+            name=document["name"],
+            amount=document.get("amount"),
+            state=document.get("state"),
+            now=now,
+            max_position=ceiling,
+        )
+        # Build the exact item projection before commit (RA02-02/RA02-06).
+        return _item_json(item, exact=identity.exact)
+
+    with _errors():
+        body = await database.run(added)
+    return JSONResponse(body, status_code=201)
 
 
 @router.patch("/shopping-lists/{list_id}/items/{item_id}")
@@ -740,24 +845,33 @@ async def edit_shopping_item(
     item_id: str,
     request: Request,
     current: AuthenticatedSession = Depends(authenticated_mutation),
+    identity: identity_protocol.Identity = Depends(identity_mutation),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
     wanted = _list_id(list_id)
     wanted_item = _item_id(item_id)
-    changes = _edit_document(await _read_json_object(request))
-    now = request.app.state.clock()
-    with _errors():
-        item = await database.run(
-            lambda session: shopping_lists.update_item(
-                session,
-                current.user_id,
-                wanted,
-                wanted_item,
-                changes=changes,
-                now=now,
-            )
+    changes = _edit_document(
+        exact_document(
+            await _read_json_object(request, strict=identity.exact), identity
         )
-    return JSONResponse(_item_json(item))
+    )
+    now = request.app.state.clock()
+
+    def updated(session):
+        item = shopping_lists.update_item(
+            session,
+            current.user_id,
+            wanted,
+            wanted_item,
+            changes=changes,
+            now=now,
+        )
+        # Build the exact item projection before commit (RA02-02/RA02-06).
+        return _item_json(item, exact=identity.exact)
+
+    with _errors():
+        body = await database.run(updated)
+    return JSONResponse(body)
 
 
 @router.delete("/shopping-lists/{list_id}/items/{item_id}")
@@ -766,9 +880,12 @@ async def delete_shopping_item(
     item_id: str,
     request: Request,
     current: AuthenticatedSession = Depends(authenticated_mutation),
+    identity: identity_protocol.Identity = Depends(identity_mutation),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
-    wanted = _list_id(list_id)
+    # The outer list UUID is guarded on exact DELETE; the item UUID is unchanged
+    # (Contract §7.2, A3-WP1-AC-09).
+    wanted = guarded_resource_id(list_id, "shopping_list_not_found", identity)
     wanted_item = _item_id(item_id)
     now = request.app.state.clock()
     with _errors():

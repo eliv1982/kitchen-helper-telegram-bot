@@ -1466,3 +1466,114 @@ async def test_without_an_assistant_a_refused_request_is_refused_first(tmp_path)
         )
 
         assert response.status_code == 403
+
+
+# --- PP-01-A2-3 WP-1: exact identity at the chat boundary ---------------------------------------
+
+
+def exact_headers(user_id):
+    return {"X-HH-Identity-Format": "string-v1", "X-Expected-User": str(user_id)}
+
+
+def exact_mutation(user_id, key):
+    return {**exact_headers(user_id), "Origin": ORIGIN, "Idempotency-Key": key}
+
+
+async def test_exact_recipe_binding_is_a_canonical_s_string(tmp_path):
+    async with chat_app(tmp_path, ScriptedBackend(), recipe_reader=True) as chat:
+        conversation = await chat.create()
+        turns_before = count(chat, TurnRequest)
+        messages_before = count(chat, Message)
+
+        # A canonical S string parses; no such stored recipe is the existing refusal,
+        # before acceptance: no turn, no message, no provider call.
+        response = await chat.client.post(
+            f"/api/conversations/{conversation}/messages",
+            json={
+                "identity_format": "string-v1",
+                "text": "по рецепту",
+                "recipe": {"message_id": "42", "position": 0},
+            },
+            headers=exact_mutation(chat.user_id, "recipe-k-1"),
+        )
+        assert response.status_code == 404, response.text
+        assert error_of(response)["detail"] == "recipe_not_found"
+        assert count(chat, TurnRequest) == turns_before
+        assert count(chat, Message) == messages_before
+        assert chat.backend.calls == 0
+
+
+async def test_exact_recipe_binding_rejects_non_strings_and_bad_domains(tmp_path):
+    async with chat_app(tmp_path, ScriptedBackend(), recipe_reader=True) as chat:
+        conversation = await chat.create()
+        for bad in (
+            {"message_id": 42, "position": 0},
+            {"message_id": "9007199254740992", "position": 0},
+            {"message_id": "042", "position": 0},
+            {"message_id": "42", "position": "0"},
+            {"message_id": "42", "position": 5},
+        ):
+            response = await chat.client.post(
+                f"/api/conversations/{conversation}/messages",
+                json={"identity_format": "string-v1", "text": "x", "recipe": bad},
+                headers=exact_mutation(chat.user_id, f"recipe-bad-{bad['position']}-{bad['message_id']}"),
+            )
+            assert response.status_code == 400, bad
+            assert error_of(response)["detail"] == "invalid_request", bad
+        assert count(chat, TurnRequest) == 0 and chat.backend.calls == 0
+
+
+async def test_the_candidate_legacy_mode_rejects_a_string_recipe_binding(tmp_path):
+    """This is the current candidate without the identity header, not the independently
+    identified old artifact. Actual old-artifact execution is outstanding (IA-02-F04)."""
+    async with chat_app(tmp_path, ScriptedBackend()) as chat:
+        conversation = await chat.create()
+        response = await chat.client.post(
+            f"/api/conversations/{conversation}/messages",
+            json={"text": "x", "recipe": {"message_id": "42", "position": 0}},
+            headers=post_headers("recipe-k-1"),
+        )
+        assert response.status_code == 400
+        assert error_of(response)["detail"] == "invalid_request"
+        assert count(chat, TurnRequest) == 0 and chat.backend.calls == 0
+
+
+async def test_exact_history_reaches_the_m_maximum_identity(tmp_path):
+    async with chat_app(tmp_path, ScriptedBackend()) as chat:
+        conversation = await chat.create()
+        moment = chat.clock()
+        with chat.base.factory() as db, db.begin():
+            db.add(
+                Message(
+                    id=9223372036854775806,
+                    conversation_id=UUID(conversation),
+                    role="assistant",
+                    content="the maximum identity",
+                    created_at=moment,
+                    expires_at=moment + timedelta(days=365),
+                )
+            )
+            db.add(
+                Message(
+                    conversation_id=UUID(conversation),
+                    role="system_note",
+                    content="an internal marker",
+                    created_at=moment,
+                    expires_at=moment + timedelta(days=365),
+                )
+            )
+
+        exact = await chat.client.get(
+            f"/api/conversations/{conversation}/messages",
+            params={"before": "9223372036854775807"},  # the M maximum, as a cursor
+            headers=exact_headers(chat.user_id),
+        )
+        assert exact.status_code == 200, exact.text
+        assert [message["id"] for message in exact.json()["messages"]] == [
+            "9223372036854775806"
+        ]
+
+        legacy = await chat.client.get(f"/api/conversations/{conversation}/messages")
+        assert [message["id"] for message in legacy.json()["messages"]] == [
+            9223372036854775806
+        ]

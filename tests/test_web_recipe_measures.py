@@ -1508,3 +1508,75 @@ async def test_a_failing_diagnostic_does_not_make_the_recipe_unreadable(
     body = response.json()
     assert body["measures_status"] == "composition_failed"
     assert body["title"] == "Тесто"
+
+
+# --- PP-01-A2-3 WP-1: exact identity of the recipe read ----------------------------------------
+
+
+def exact(user_id):
+    return {"X-HH-Identity-Format": "string-v1", "X-Expected-User": str(user_id)}
+
+
+async def test_exact_recipe_read_strings_the_identity_and_keeps_the_default_omission(tmp_path):
+    async with chat_app(tmp_path, backend(), recipe_reader=True) as chat:
+        conversation, message = await answer(chat)
+
+        default = await chat.client.get(url(conversation, message), headers=exact(chat.user_id))
+        assert default.status_code == 200, default.text
+        body = default.json()
+        assert isinstance(body["message_id"], str)
+        assert body["message_id"] == str(message)
+        assert isinstance(body["position"], int)
+        assert "measures" not in body and "measures_status" not in body
+
+        opt_in = await chat.client.get(
+            url(conversation, message) + "?measures=1", headers=exact(chat.user_id)
+        )
+        assert opt_in.status_code == 200, opt_in.text
+        block = opt_in.json()["measures"]
+        assert opt_in.json()["measures_status"] == "available"
+        identity = block["recipe_identity"]
+        assert identity["message_id"] == body["message_id"]  # the same R string
+        assert isinstance(identity["position"], int)
+        assert "favorite_version" not in block
+
+
+async def test_exact_valid_glass_is_placed_inside_measures_only(tmp_path):
+    async with chat_app(tmp_path, backend(), recipe_reader=True) as chat:
+        conversation, message = await answer(chat)
+
+        response = await chat.client.get(
+            url(conversation, message) + "?measures=1&source_glass_ml=200",
+            headers=exact(chat.user_id),
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        # Never a top-level member: the clarification lives inside the measure block.
+        assert "source_glass_ml" not in body
+        assert body["measures_status"] == "available"
+        block = body["measures"]
+        assert block["source_glass_ml"] == 200
+        assert type(block["source_glass_ml"]) is int
+        identity = block["recipe_identity"]
+        assert identity["message_id"] == str(message)
+        assert type(identity["message_id"]) is str
+        assert type(identity["position"]) is int
+
+        # Without the opt-in the parameter is not interpreted and no measure members exist.
+        default = await chat.client.get(
+            url(conversation, message) + "?source_glass_ml=200",
+            headers=exact(chat.user_id),
+        )
+        assert default.status_code == 200
+        assert "source_glass_ml" not in default.json()
+        assert "measures" not in default.json()
+        assert "measures_status" not in default.json()
+
+
+async def test_legacy_recipe_read_is_untouched(tmp_path):
+    async with chat_app(tmp_path, backend(), recipe_reader=True) as chat:
+        conversation, message = await answer(chat)
+        response = await read(chat, conversation, message, "?measures=1")
+        body = response.json()
+        assert body["message_id"] == message  # numeric, as before
+        assert isinstance(body["measures"]["recipe_identity"]["message_id"], int)

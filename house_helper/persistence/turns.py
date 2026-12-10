@@ -109,6 +109,7 @@ from house_helper.persistence.conversations import (
     ConversationNotFound,
     build_context,
     current_reset_boundary,
+    owns_conversation,
 )
 from house_helper.persistence.identifiers import validate_idempotency_key
 from house_helper.persistence.models import (
@@ -1186,3 +1187,133 @@ def fail_turn(
         .execution_options(synchronize_session=False)
     ).rowcount
     return moved == 1
+
+
+# --- the read-only status projection (PP-01-A2-3 WP-1, Contract §10.2/§10.9) ------------
+
+
+@dataclass(frozen=True)
+class TurnStatusView:
+    """What a turn-status read may expose: the durable status, the retained question and
+    the assistant identity only when completed and retained. Never the key, protocol,
+    intent, expiry or answer content."""
+
+    conversation_id: UUID
+    status: str
+    user_message_id: int
+    user_message_text: str
+    assistant_message_id: Optional[int]
+    error_code: Optional[str]
+
+
+# The frozen M identity domain (Contract §2.1): 1..2**63-1, the full width of the stored
+# BIGINT message id. The schema bounds a message id only by that column width; it has no
+# positive CHECK, so a stored row outside 1..M_MAX (a malformed fixture, or a writer
+# outside this application) must be treated as unusable evidence, never projected.
+_M_IDENTITY_MIN = 1
+_M_IDENTITY_MAX = 2**63 - 1
+
+
+def _retained_m_identity(value: object) -> Optional[int]:
+    """`value` when it is a usable M identity, else None.
+
+    A boolean is not an integer identity (Python's bool is an int subclass); neither is a
+    value below 1 or above the M ceiling. The projection never repairs or renumbers such a
+    value: the turn evidence is unavailable.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if not _M_IDENTITY_MIN <= value <= _M_IDENTITY_MAX:
+        return None
+    return value
+
+
+def read_turn_status(
+    session: OrmSession,
+    *,
+    user_id: UUID,
+    conversation_id: UUID,
+    idempotency_key: str,
+    now: datetime,
+) -> Optional[TurnStatusView]:
+    """The exact-only read-only projection of one turn request (Contract §10.2, §10.9).
+
+    Selected by **all** of: the authenticated owner (through the conversation's
+    ownership), the exact conversation and the exact key. The turn's retained
+    `user_message_id` is joined to a message of the same conversation whose role is
+    `user`. The two retention clocks are evaluated separately and strictly:
+
+    * ``TurnRequest.expires_at > now`` for the turn row;
+    * ``Message.expires_at > now`` for the joined user message; and, for a completed
+      status, for the associated assistant message, which must also be in the same
+      conversation with role ``assistant``.
+
+    A completed turn that cannot supply that valid retained assistant identity returns
+    ``None`` — the route answers the confirmed ``404 turn_not_found``, never a completed
+    result with a null or withheld id. A retained turn whose user message has expired is
+    likewise ``None`` (unavailable evidence, not a half-populated result).
+
+    ``ConversationNotFound`` for a conversation that is not the user's: the route keeps
+    the existing neutral answer. Nothing is locked, claimed, leased, written, refreshed or
+    sent to a provider; this is one read-only transaction.
+
+    Autoflush is suppressed across the whole projection, the ownership lookup included
+    (Contract §10.2, §10.9). A caller-owned session may hold pending inserts, dirty
+    attributes or deletions; none of them may be flushed by this read, and none is
+    committed, rolled back, expunged or otherwise changed here. (F01.)
+    """
+    with session.no_autoflush:
+        if not owns_conversation(session, user_id, conversation_id):
+            raise ConversationNotFound
+        row = session.execute(
+            sa.select(
+                TurnRequest.status,
+                TurnRequest.error_code,
+                TurnRequest.assistant_message_id,
+                Message.id,
+                Message.content,
+            )
+            .join(Message, TurnRequest.user_message_id == Message.id)
+            .where(
+                TurnRequest.conversation_id == conversation_id,
+                TurnRequest.idempotency_key == idempotency_key,
+                TurnRequest.expires_at > now,
+                Message.conversation_id == conversation_id,
+                Message.role == MessageRole.USER.value,
+                Message.expires_at > now,
+            )
+        ).first()
+        if row is None:
+            return None
+        status, error_code, assistant_id, user_message_id, user_text = row
+        # F02: the schema does not constrain a message id to the M domain; an identity the
+        # frozen protocol does not admit makes the evidence unusable, not a successful
+        # projection. This covers both the retained user identity and (below) the
+        # completed assistant identity.
+        user_message_id = _retained_m_identity(user_message_id)
+        if user_message_id is None:
+            return None
+        retained_assistant: Optional[int] = None
+        if status == TurnStatus.COMPLETED.value:
+            assistant_id = _retained_m_identity(assistant_id)
+            if assistant_id is None:
+                return None
+            retained = session.scalar(
+                sa.select(Message.id).where(
+                    Message.id == assistant_id,
+                    Message.conversation_id == conversation_id,
+                    Message.role == MessageRole.ASSISTANT.value,
+                    Message.expires_at > now,
+                )
+            )
+            if retained is None:
+                return None
+            retained_assistant = assistant_id
+        return TurnStatusView(
+            conversation_id=conversation_id,
+            status=status,
+            user_message_id=user_message_id,
+            user_message_text=user_text,
+            assistant_message_id=retained_assistant,
+            error_code=error_code,
+        )

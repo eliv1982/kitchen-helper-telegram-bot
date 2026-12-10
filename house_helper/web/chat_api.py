@@ -109,10 +109,12 @@ from house_helper.persistence import attachments, conversations, message_recipes
 from house_helper.persistence.authn import AuthenticatedSession
 from house_helper.persistence.conversations import ConversationNotFound, MessageView
 from house_helper.persistence.identifiers import TELEGRAM_UPDATE_KEY_PREFIX, validate_idempotency_key
+from house_helper.web import identity_protocol
 from house_helper.web.auth import AuthService, get_auth_service, require_user
 from house_helper.web.database import DatabaseClosed, WebDatabase
 from house_helper.web.dependencies import get_database
 from house_helper.web.diagnostics import (
+    CATALOGUE,
     CORRELATION_HEADER,
     ApiError,
     error_response,
@@ -147,14 +149,44 @@ def _error_from_http(exc: HTTPException) -> ApiError:
     return ApiError("internal_error", category=f"HTTP{exc.status_code}")
 
 
+def apply_identity_headers(
+    request: Request, response: Response, covered: bool
+) -> None:
+    """Settle the protocol headers of one covered response (Contract §4.5, §4.6).
+
+    Every response of a covered route carries `Vary: X-HH-Identity-Format`, merged with
+    *every* `Vary` field line already present (a response may carry several); one that
+    selected exact mode also carries `X-HH-Identity-Format-Applied: string-v1`, errors and
+    204 included. A negotiation refusal carries no applied header, because no exact mode
+    was selected; an auth or Origin failure carries none either, because negotiation never
+    ran. Unrelated headers are left alone.
+    """
+    if not covered:
+        return
+    response.headers["Vary"] = identity_protocol.merged_vary(
+        response.headers.getlist("Vary")
+    )
+    if getattr(request.state, "identity_exact", False):
+        response.headers[identity_protocol.APPLIED_HEADER] = (
+            identity_protocol.EXACT_TOKEN
+        )
+
+
 class ChatRoute(APIRoute):
     """Every route of the chat API goes through here: the correlation id is made, and
     whatever goes wrong becomes one of the catalogue's errors with that id in it, in
-    the log and in the body, without anything from the exception reaching either."""
+    the log and in the body, without anything from the exception reaching either.
+
+    PP-01-A2-3: on the covered routes this is also where the protocol headers settle
+    (see `apply_identity_headers`)."""
 
     def get_route_handler(self) -> Callable[[Request], Any]:
         original = super().get_route_handler()
         route = f"{'/'.join(sorted(self.methods or ()))} {self.path}"
+        covered = identity_protocol.is_covered(self.methods, self.path)
+
+        def identity_headers(request: Request, response: Response) -> None:
+            apply_identity_headers(request, response, covered)
 
         async def handler(request: Request) -> Response:
             correlation_id = new_correlation_id()  # never taken from the request
@@ -179,10 +211,18 @@ class ChatRoute(APIRoute):
                 error = ApiError("internal_error", category=type(exc).__name__)
             else:
                 response.headers.update(headers)
+                identity_headers(request, response)
                 return response
             if not error.logged:
                 log_error(error, correlation_id, route)
-            return error_response(error, correlation_id, headers)
+            response = error_response(
+                error,
+                correlation_id,
+                headers,
+                exact=getattr(request.state, "identity_exact", False),
+            )
+            identity_headers(request, response)
+            return response
 
         return handler
 
@@ -238,6 +278,37 @@ async def authenticated_title_mutation(
     return await require_user(request, auth)
 
 
+# PP-01-A2-3: the identity protocol runs as a dependency *after* the route's own Origin and
+# authentication dependency, in the Contract §4.4 order. Declaring the same dependency the
+# route declares (authenticated / authenticated_mutation / authenticated_title_mutation)
+# means FastAPI evaluates it once per request (its cache), so the session is read once.
+
+
+async def identity_read(
+    request: Request, current: AuthenticatedSession = Depends(authenticated)
+) -> identity_protocol.Identity:
+    return identity_protocol.select(request, current)
+
+
+async def identity_mutation(
+    request: Request, current: AuthenticatedSession = Depends(authenticated_mutation)
+) -> identity_protocol.Identity:
+    return identity_protocol.select(request, current)
+
+
+async def identity_title_mutation(
+    request: Request, current: AuthenticatedSession = Depends(authenticated_title_mutation)
+) -> identity_protocol.Identity:
+    return identity_protocol.select(request, current)
+
+
+async def identity_exact_only(
+    request: Request, current: AuthenticatedSession = Depends(authenticated)
+) -> identity_protocol.Identity:
+    """The turn-status route has no legacy form: an absent header is a refusal."""
+    return identity_protocol.select(request, current, require_exact=True)
+
+
 # --- reading a request ---------------------------------------------------------------
 
 
@@ -261,11 +332,82 @@ def _query_number(
     return number
 
 
-async def _read_json_object(request: Request, *, limit: int = MAX_BODY) -> dict:
+def _query_exact_before(request: Request) -> Optional[int]:
+    """The exact `?before=` cursor: one canonical M string (Contract §3.4, §6.2).
+
+    No leading zeros, at most 19 digits, 1..2**63-1. A malformed or repeated value is
+    `invalid_query`, as the legacy grammar's failures are. The legacy `[0-9]{1,18}` /
+    2**62 parser stays in `_query_number` and is used when the header is absent.
+    """
+    values = request.query_params.getlist("before")
+    if not values:
+        return None
+    if len(values) != 1:
+        raise ApiError("invalid_query")
+    number = identity_protocol.canonical(values[0], "M")
+    if number is None:
+        raise ApiError("invalid_query")
+    return number
+
+
+def exact_string_id(value: Any, domain: str) -> int:
+    """A canonical string identity of `domain` from a JSON body, or `invalid_request`."""
+    number = identity_protocol.canonical(value, domain)
+    if number is None:
+        raise ApiError("invalid_request", category="ExactIdentity")
+    return number
+
+
+def exact_document(document: dict, identity: identity_protocol.Identity) -> dict:
+    """The body's field mapping: in exact mode the root guard is validated and removed."""
+    if not identity.exact:
+        return document
+    return identity_protocol.strip_json_guard(document)
+
+
+def guarded_resource_id(
+    raw: str, not_found: str, identity: identity_protocol.Identity
+) -> UUID:
+    """The outer resource UUID of a bodyless DELETE (Contract §7.2).
+
+    Exact mode requires the `s1~` guard; without it the refusal is
+    `identity_guard_required`. After stripping, a value that is not a UUID is the route's
+    own not-found answer. Legacy mode keeps the existing plain-UUID parser, so an `s1~`
+    path without the header is that same not-found answer.
+    """
+    if not identity.exact:
+        if _UUID.fullmatch(raw) is None:
+            raise ApiError(not_found)
+        return UUID(raw)
+    stripped = identity_protocol.strip_delete_guard(raw)
+    if stripped is None:
+        raise ApiError("identity_guard_required")
+    if _UUID.fullmatch(stripped) is None:
+        raise ApiError(not_found)
+    return UUID(stripped)
+
+
+def _reject_json_constant(value: str) -> Any:
+    """Refuse a nonstandard JSON constant (`NaN`, `Infinity`, `-Infinity`).
+
+    RFC 8259 has no such literals; Python's `json` accepts them by default. Exact mode
+    refuses them as malformed JSON before any guard is examined (F07). Legacy decoding is
+    not changed: it keeps the permissive behavior it always had.
+    """
+    raise ValueError(f"nonstandard JSON constant: {value}")
+
+
+async def _read_json_object(
+    request: Request, *, limit: int = MAX_BODY, strict: bool = False
+) -> dict:
     """The body as a JSON object. ApiError for anything else: a content type other than
     application/json (UTF-8 if it says), a body over `limit` (MAX_BODY unless the route
     has a larger bound of its own), bytes that are not UTF-8, JSON that does not parse or
-    repeats a key, or a value that is not an object."""
+    repeats a key, or a value that is not an object.
+
+    `strict` is used only by exact-mode writes: it additionally refuses the nonstandard
+    constants `NaN`, `Infinity` and `-Infinity`, which are not JSON. The legacy reader is
+    left permissive, exactly as it was (F07)."""
     media, *parameters = (part.strip() for part in request.headers.get("content-type", "").split(";"))
     if media.lower() != "application/json":
         raise ApiError("unsupported_media_type")
@@ -291,7 +433,11 @@ async def _read_json_object(request: Request, *, limit: int = MAX_BODY) -> dict:
         return dict(pairs)
 
     try:
-        document = json.loads(b"".join(chunks).decode("utf-8"), object_pairs_hook=no_duplicates)
+        document = json.loads(
+            b"".join(chunks).decode("utf-8"),
+            object_pairs_hook=no_duplicates,
+            parse_constant=_reject_json_constant if strict else None,
+        )
     except (ValueError, RecursionError):  # not UTF-8, not JSON, nested too deep, repeats a key
         raise ApiError("invalid_request", category="MalformedJson") from None
     if not isinstance(document, dict):
@@ -345,20 +491,27 @@ def _recipe_int(value: Any, *, low: int, high: int) -> int:
     return value
 
 
-def _recipe_binding(document: dict) -> Optional[turns.RecipeBinding]:
+def _recipe_binding(
+    document: dict, *, exact: bool = False
+) -> Optional[turns.RecipeBinding]:
     if "recipe" not in document:
         return None
     raw = document["recipe"]
     if not isinstance(raw, dict) or set(raw) != {"message_id", "position"}:
         raise ApiError("invalid_request", category="RecipeBinding")
     return turns.RecipeBinding(
-        message_id=_recipe_int(raw["message_id"], low=1, high=MAX_SAFE_RECIPE_INT),
+        # Exact mode: the S identity is a canonical string; legacy keeps the JSON integer.
+        message_id=(
+            exact_string_id(raw["message_id"], "S")
+            if exact
+            else _recipe_int(raw["message_id"], low=1, high=MAX_SAFE_RECIPE_INT)
+        ),
         position=_recipe_int(raw["position"], low=0, high=MAX_RECIPE_POSITION),
     )
 
 
 def _recipe_consent(
-    document: dict, binding: Optional[turns.RecipeBinding]
+    document: dict, binding: Optional[turns.RecipeBinding], *, exact: bool = False
 ) -> Optional[turns.RecipeConsent]:
     if "consent" not in document:
         return None
@@ -368,9 +521,17 @@ def _recipe_consent(
     if not isinstance(raw, dict) or set(raw) != {"message_id", "position", "reset_boundary"}:
         raise ApiError("invalid_request", category="RecipeConsent")
     consent = turns.RecipeConsent(
-        message_id=_recipe_int(raw["message_id"], low=1, high=MAX_SAFE_RECIPE_INT),
+        message_id=(
+            exact_string_id(raw["message_id"], "S")
+            if exact
+            else _recipe_int(raw["message_id"], low=1, high=MAX_SAFE_RECIPE_INT)
+        ),
         position=_recipe_int(raw["position"], low=0, high=MAX_RECIPE_POSITION),
-        reset_boundary=_recipe_int(raw["reset_boundary"], low=0, high=MAX_SAFE_RECIPE_INT),
+        reset_boundary=(
+            exact_string_id(raw["reset_boundary"], "B")
+            if exact
+            else _recipe_int(raw["reset_boundary"], low=0, high=MAX_SAFE_RECIPE_INT)
+        ),
     )
     # The consent must name the very recipe the request references; a confirmation for
     # another recipe authorizes nothing.
@@ -390,20 +551,22 @@ def _message_text(document: dict) -> str:
 
 
 def _message_document(
-    document: dict,
+    document: dict, *, exact: bool = False
 ) -> tuple[str, Optional[turns.RecipeBinding], Optional[turns.RecipeConsent]]:
     """The message text and its optional recipe reference and consent.
 
     Ordinary submissions keep the exact shape {"text": "..."}. A bound submission may add
     "recipe": {"message_id", "position"} and, for a pre-reset recipe, "consent":
-    {"message_id", "position", "reset_boundary"}. Anything else is invalid_request."""
+    {"message_id", "position", "reset_boundary"}. Anything else is invalid_request. In
+    exact mode the identities are canonical strings and the guard member has already been
+    removed by the caller."""
     if "text" not in document or set(document) - {"text", "recipe", "consent"}:
         raise ApiError("invalid_request", category="UnexpectedFields")
     if not isinstance(document["text"], str):
         raise ApiError("invalid_request", category="UnexpectedFields")
     text = clean_message_text(document["text"])
-    binding = _recipe_binding(document)
-    consent = _recipe_consent(document, binding)
+    binding = _recipe_binding(document, exact=exact)
+    consent = _recipe_consent(document, binding, exact=exact)
     return text, binding, consent
 
 
@@ -450,9 +613,17 @@ _REFUSAL_PUBLIC_CODES = {
 def _message_json(
     view: MessageView,
     recipes: tuple[message_recipes.RecipeSummary, ...] = (),
+    *,
+    exact: bool = False,
 ) -> dict[str, Any]:
+    if exact:
+        # F02: exact output may not spell an identity the frozen M domain does not admit.
+        # An inadmissible stored id is an adapter failure, not a value to coerce.
+        identity_protocol.require_projected_identity(view.id, "M")
     body: dict[str, Any] = {
-        "id": view.id,
+        # PP-01-A2-3: the message identity is a canonical M string in exact mode; the
+        # legacy surface keeps the JSON number it always sent. Positions stay numeric.
+        "id": str(view.id) if exact else view.id,
         "role": view.role,
         "text": view.text,
         "created_at": _timestamp(view.created_at),
@@ -481,10 +652,13 @@ def _attachment_json(ref: attachments.AttachmentRef) -> dict[str, Any]:
     }
 
 
-def _turn_json(result: TurnResult) -> dict[str, Any]:
+def _turn_json(result: TurnResult, *, exact: bool = False) -> dict[str, Any]:
     done = result.completed
+    if exact:
+        identity_protocol.require_projected_identity(done.user_message.id, "M")
+        identity_protocol.require_projected_identity(done.assistant_message.id, "M")
     user_message: dict[str, Any] = {
-        "id": done.user_message.id,
+        "id": str(done.user_message.id) if exact else done.user_message.id,
         "role": "user",
         "text": done.user_message.text,
         "created_at": _timestamp(done.user_message.created_at),
@@ -493,7 +667,7 @@ def _turn_json(result: TurnResult) -> dict[str, Any]:
     if done.user_message.attachment is not None:
         user_message["attachments"] = [_attachment_json(done.user_message.attachment)]
     assistant_message: dict[str, Any] = {
-        "id": done.assistant_message.id,
+        "id": str(done.assistant_message.id) if exact else done.assistant_message.id,
         "role": "assistant",
         "text": done.assistant_message.text,
         "created_at": _timestamp(done.assistant_message.created_at),
@@ -549,9 +723,12 @@ async def get_attachment(
 async def create_conversation(
     request: Request,
     current: AuthenticatedSession = Depends(authenticated_mutation),
+    identity: identity_protocol.Identity = Depends(identity_mutation),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
-    if await _read_json_object(request):
+    if exact_document(
+                await _read_json_object(request, strict=identity.exact), identity
+            ):
         raise ApiError("invalid_request", category="UnexpectedFields")
     now = request.app.state.clock()
     created = await database.run(
@@ -564,8 +741,12 @@ async def create_conversation(
 async def list_conversations(
     request: Request,
     current: AuthenticatedSession = Depends(authenticated),
+    identity: identity_protocol.Identity = Depends(identity_read),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
+    # The capability read: after /auth/me, a confirmed exact GET of this route is the token
+    # that promises the complete covered contract (Contract §4.7). No body or identity
+    # field changes here; the negotiation dependency and the route class carry the headers.
     limit = _query_number(
         request, "limit", default=DEFAULT_LIST_LIMIT, low=1, high=MAX_LIST_LIMIT
     )
@@ -585,13 +766,14 @@ async def list_conversations(
 async def delete_conversation(
     conversation_id: str,
     current: AuthenticatedSession = Depends(authenticated_mutation),
+    identity: identity_protocol.Identity = Depends(identity_mutation),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
     """Delete the signed-in person's conversation, with everything the database cascades
     from it. The id is read exactly as the reads read it: unknown, somebody else's,
     already deleted and malformed are the same 404. Favourites kept from its answers are
-    copies and stay."""
-    wanted = _conversation_id(conversation_id)
+    copies and stay. In exact mode the outer UUID is guarded with `s1~` (Contract §7.2)."""
+    wanted = guarded_resource_id(conversation_id, "conversation_not_found", identity)
     try:
         await database.run(
             lambda session: conversations.delete_conversation(
@@ -608,6 +790,7 @@ async def rename_conversation(
     request: Request,
     conversation_id: str,
     current: AuthenticatedSession = Depends(authenticated_title_mutation),
+    identity: identity_protocol.Identity = Depends(identity_title_mutation),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
     """Set or reset the signed-in person's own title for a conversation.
@@ -620,7 +803,9 @@ async def rename_conversation(
     metadata: it changes no message, no object and no activity time.
     """
     wanted = _conversation_id(conversation_id)
-    document = await _read_json_object(request)
+    document = exact_document(
+                await _read_json_object(request, strict=identity.exact), identity
+            )
     if set(document) != {"title"}:
         raise ApiError("invalid_request", category="UnexpectedFields")
     raw = document["title"]
@@ -660,13 +845,19 @@ async def list_messages(
     request: Request,
     conversation_id: str,
     current: AuthenticatedSession = Depends(authenticated),
+    identity: identity_protocol.Identity = Depends(identity_read),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
     wanted = _conversation_id(conversation_id)
     limit = _query_number(
         request, "limit", default=DEFAULT_LIST_LIMIT, low=1, high=MAX_LIST_LIMIT
     )
-    before = _query_number(request, "before", default=None, low=1, high=2**62)
+    if identity.exact:
+        # Contract §3.4/§6.2: the exact cursor is a canonical M string; the legacy
+        # 18-digit/2**62 grammar is not reused as an exact substitute.
+        before = _query_exact_before(request)
+    else:
+        before = _query_number(request, "before", default=None, low=1, high=2**62)
     now = request.app.state.clock()
 
     def read_history(session: Any) -> Any:
@@ -685,14 +876,22 @@ async def list_messages(
         page, recipes = await database.run(read_history)
     except ConversationNotFound:
         raise ApiError("conversation_not_found") from None
+    next_before = page.messages[0].id if page.has_more and page.messages else None
     return JSONResponse(
         {
             "conversation_id": str(wanted),
             "messages": [
-                _message_json(view, recipes.get(view.id, ())) for view in page.messages
+                _message_json(view, recipes.get(view.id, ()), exact=identity.exact)
+                for view in page.messages
             ],
             "has_more": page.has_more,
-            "next_before": page.messages[0].id if page.has_more and page.messages else None,
+            # Exact mode: M canonical string, exactly the oldest returned id, null at the
+            # end. Legacy keeps the JSON number it always sent.
+            "next_before": (
+                (str(next_before) if next_before is not None else None)
+                if identity.exact
+                else next_before
+            ),
         }
     )
 
@@ -702,14 +901,19 @@ async def send_message(
     request: Request,
     conversation_id: str,
     current: AuthenticatedSession = Depends(authenticated_mutation),
+    identity: identity_protocol.Identity = Depends(identity_mutation),
 ) -> Response:
     runner: Optional[WebTurnRunner] = request.app.state.chat
     if runner is None:
         raise ApiError("chat_unavailable", category="NotConfigured")
     wanted = _conversation_id(conversation_id)
-    document = await _read_json_object(request)
+    # Exact mode: the root guard is validated and removed *before* the existing message
+    # parser runs (Contract §7.1); a guarded body without the header never reaches here.
+    document = exact_document(
+                await _read_json_object(request, strict=identity.exact), identity
+            )
     key = _idempotency_key(request)
-    text, recipe, consent = _message_document(document)
+    text, recipe, consent = _message_document(document, exact=identity.exact)
 
     result = await runner.submit(
         user_id=current.user_id,
@@ -723,6 +927,78 @@ async def send_message(
     )
     if result.replayed:
         return JSONResponse(
-            _turn_json(result), status_code=200, headers={"Idempotent-Replayed": "true"}
+            _turn_json(result, exact=identity.exact),
+            status_code=200,
+            headers={"Idempotent-Replayed": "true"},
         )
-    return JSONResponse(_turn_json(result), status_code=201)
+    return JSONResponse(_turn_json(result, exact=identity.exact), status_code=201)
+
+
+# PP-01-A2-1 refuses a bound turn for one of these internal reasons; the turn-status read
+# answers the public code the page knows, exactly as the history does.
+_TURN_STATUS_PUBLIC_ERROR = {
+    turns.TurnStatus.FAILED.value: _REFUSAL_PUBLIC_CODES,
+    turns.TurnStatus.CANCELLED.value: _REFUSAL_PUBLIC_CODES,
+}
+
+
+@router.get("/conversations/{conversation_id}/turn-status")
+async def read_turn_status(
+    request: Request,
+    conversation_id: str,
+    current: AuthenticatedSession = Depends(authenticated),
+    identity: identity_protocol.Identity = Depends(identity_exact_only),
+    database: WebDatabase = Depends(get_database),
+) -> Response:
+    """The exact-only, read-only status of one turn request (Contract §3.7, §10).
+
+    Selection is by the authenticated owner (through the conversation's ownership), the
+    exact conversation and the exact original key. The retained `user_message_id` is
+    joined in that same conversation with role `user`, under independent strict
+    `TurnRequest.expires_at > now` and `Message.expires_at > now` predicates. A
+    `completed` turn whose assistant message is expired, missing or not an assistant of
+    this conversation is not a `200 completed`: it is the confirmed `404 turn_not_found`.
+    Nothing is written, locked, claimed or sent to a provider.
+
+    No answer content, key, protocol, intent or expiry is echoed. `assistant_message_id`
+    is `null` unless completed; `error_code` appears only for a failed or cancelled turn
+    whose stored code maps to a catalogued public code.
+    """
+    wanted = _conversation_id(conversation_id)
+    key = _idempotency_key(request)
+    now = request.app.state.clock()
+    try:
+        view = await database.run(
+            lambda session: turns.read_turn_status(
+                session,
+                user_id=current.user_id,
+                conversation_id=wanted,
+                idempotency_key=key,
+                now=now,
+            )
+        )
+    except ConversationNotFound:
+        raise ApiError("conversation_not_found") from None
+    if view is None:
+        # No retained turn, an expired turn or user message, or a completed turn without
+        # a valid retained assistant identity: unavailable evidence, not non-acceptance.
+        raise ApiError("turn_not_found")
+    body: dict[str, Any] = {
+        "conversation_id": str(wanted),
+        "status": view.status,
+        "user_message": {
+            "id": str(view.user_message_id),
+            "text": view.user_message_text,
+        },
+        "assistant_message_id": (
+            None
+            if view.assistant_message_id is None
+            else str(view.assistant_message_id)
+        ),
+    }
+    public_error = _TURN_STATUS_PUBLIC_ERROR.get(view.status)
+    if public_error is not None and view.error_code is not None:
+        code = public_error.get(view.error_code, view.error_code)
+        if code in CATALOGUE:
+            body["error_code"] = code
+    return JSONResponse(body)

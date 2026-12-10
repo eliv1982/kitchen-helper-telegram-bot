@@ -152,6 +152,7 @@ def test_the_application_exposes_health_sign_in_chat_the_page_and_nothing_else(t
         "/api/conversations": ["get", "post"],
         "/api/conversations/{conversation_id}": ["delete", "patch"],
         "/api/conversations/{conversation_id}/messages": ["get", "post"],
+        "/api/conversations/{conversation_id}/turn-status": ["get"],
         "/api/conversations/{conversation_id}/messages/{message_id}/recipes/{position}": ["get"],
         "/api/favorites": ["get", "post"],
         "/api/favorites/{favorite_id}": ["delete", "get", "patch"],

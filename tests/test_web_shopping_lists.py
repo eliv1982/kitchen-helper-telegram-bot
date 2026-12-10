@@ -8,7 +8,10 @@ creation, every item write and the complete/reopen life are exercised through HT
 """
 
 import asyncio
-from datetime import timedelta
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import pytest
@@ -16,13 +19,28 @@ import sqlalchemy as sa
 
 from house_helper.core.backend import BackendReply
 from house_helper.core.recipes import Ingredient, Recipe, render_recipe
-from house_helper.persistence.models import ShoppingList, ShoppingListItem, User
+from house_helper.persistence import shopping_lists as shopping_store
+from house_helper.persistence.database import create_session_factory
+from house_helper.persistence.models import (
+    ShoppingList,
+    ShoppingListItem,
+    ShoppingListRequest,
+    User,
+)
 from house_helper.persistence.shopping_lists import creation_fingerprint
 from tests.auth_support import ORIGIN, sign_in
+from tests.backend_support import POSTGRES, backend_name, sqlite_only, verify_database
 from tests.chat_support import ScriptedBackend, chat_app, error_of, post_headers
 from tests.persistence_support import stored
 
 pytestmark = pytest.mark.asyncio
+
+postgres_only = pytest.mark.skipif(
+    backend_name() != POSTGRES,
+    reason="PostgreSQL-scoped storage/concurrency boundary (CI requires it when configured)",
+)
+
+SHOP_NOW = datetime(2026, 10, 17, 12, 0, 0, tzinfo=timezone.utc)
 
 BORSH = Recipe(
     index=0,
@@ -1043,3 +1061,1010 @@ async def test_the_list_cap_answers_the_catalogue_error(tmp_path):
         assert response.status_code == 409
         assert error_of(response)["detail"] == "shopping_lists_full"
         assert len(lists(chat)) == 100
+
+
+# --- PP-01-A2-3 WP-1: the exact protocol -------------------------------------------------------
+
+
+def exact_mutation(user_id, key=None, **extra):
+    headers = {
+        "X-HH-Identity-Format": "string-v1",
+        "X-Expected-User": str(user_id),
+        "Origin": ORIGIN,
+        **extra,
+    }
+    if key is not None:
+        headers["Idempotency-Key"] = key
+    return headers
+
+
+def exact_read(user_id, **extra):
+    return {
+        "X-HH-Identity-Format": "string-v1",
+        "X-Expected-User": str(user_id),
+        **extra,
+    }
+
+
+def exact_body(conversation, message, **extra):
+    return {
+        "identity_format": "string-v1",
+        "source": "message",
+        "conversation_id": conversation,
+        "message_id": str(message),
+        "recipe_index": 0,
+        **extra,
+    }
+
+
+
+
+async def test_exact_guarded_delete_of_a_list_and_its_item(tmp_path):
+    async with chat_app(tmp_path, backend()) as chat:
+        conversation, assistant = await answered(chat)
+        listing = await saved(chat, message_body(conversation, assistant))
+        list_id = listing["id"]
+        item = await chat.client.post(
+            f"/api/shopping-lists/{list_id}/items",
+            json={"name": "соль"},
+            headers=post_headers(),
+        )
+        item_id = item.json()["id"]
+        copied_items = len(items(chat))  # the three ingredients plus the manual item
+
+        # The candidate's legacy mode (no identity header): the guarded segment is not a
+        # list; nothing is deleted. This is not the independently identified old artifact
+        # (IA-02-F04 requires separate bounded evidence for that).
+        legacy = await chat.client.delete(
+            f"/api/shopping-lists/s1~{list_id}", headers=post_headers()
+        )
+        assert legacy.status_code == 404
+        assert error_of(legacy)["detail"] == "shopping_list_not_found"
+        assert len(lists(chat)) == 1 and len(items(chat)) == copied_items
+
+        # Exact: the outer list UUID must be guarded; the item UUID stays plain.
+        unguarded = await chat.client.delete(
+            f"/api/shopping-lists/{list_id}/items/{item_id}",
+            headers=exact_mutation(chat.user_id),
+        )
+        assert unguarded.status_code == 400
+        assert error_of(unguarded)["detail"] == "identity_guard_required"
+        assert len(items(chat)) == copied_items
+
+        item_deleted = await chat.client.delete(
+            f"/api/shopping-lists/s1~{list_id}/items/{item_id}",
+            headers=exact_mutation(chat.user_id),
+        )
+        assert item_deleted.status_code == 204
+        assert len(items(chat)) == copied_items - 1 and len(lists(chat)) == 1
+
+        list_deleted = await chat.client.delete(
+            f"/api/shopping-lists/s1~{list_id}", headers=exact_mutation(chat.user_id)
+        )
+        assert list_deleted.status_code == 204
+        assert list_deleted.headers.get("X-HH-Identity-Format-Applied") == "string-v1"
+        assert lists(chat) == []
+
+
+async def test_exact_status_change_with_a_nonrepresentable_stored_source_rolls_back(
+    tmp_path,
+):
+    """RA02-02: status PATCH builds its complete exact detail inside the transaction. A
+    stored source outside F must refuse before commit, leaving status, timestamps, items
+    and the ledger untouched; the list stays editable and a repeat reveals no hidden
+    status change."""
+    async with chat_app(tmp_path, backend()) as chat:
+        conversation, assistant = await answered(chat)
+        first = await saved(chat, message_body(conversation, assistant), key="list-1")
+        legacy_control = await saved(
+            chat, message_body(conversation, assistant), key="list-2"
+        )
+        exact_control = await saved(
+            chat, message_body(conversation, assistant), key="list-3"
+        )
+        list_id = first["id"]
+        above_f = 2**62 + 1
+        with chat.base.factory() as db, db.begin():
+            db.execute(
+                sa.update(ShoppingList)
+                .where(ShoppingList.id == UUID(list_id))
+                .values(source_message_id=above_f)
+            )
+
+        def snapshot(target):
+            with chat.base.factory() as db:
+                row = db.get(ShoppingList, UUID(target))
+                copied = db.scalars(
+                    sa.select(ShoppingListItem)
+                    .where(ShoppingListItem.list_id == UUID(target))
+                    .order_by(ShoppingListItem.position)
+                ).all()
+                ledger = db.scalars(
+                    sa.select(ShoppingListRequest).where(
+                        ShoppingListRequest.list_id == UUID(target)
+                    )
+                ).all()
+                return (
+                    row.status,
+                    row.created_at,
+                    row.updated_at,
+                    [
+                        (
+                            i.id,
+                            i.position,
+                            i.name,
+                            i.amount,
+                            i.state,
+                            i.created_at,
+                            i.updated_at,
+                        )
+                        for i in copied
+                    ],
+                    [
+                        (r.id, r.idempotency_key, r.request_fingerprint, r.list_id)
+                        for r in ledger
+                    ],
+                )
+
+        before = snapshot(list_id)
+        calls = chat.backend.calls
+        for _ in range(2):
+            # A hidden commit would move these timestamps to the request's own clock.
+            chat.clock.advance(minutes=5)
+            refused = await chat.client.patch(
+                f"/api/shopping-lists/{list_id}",
+                json={"identity_format": "string-v1", "status": "completed"},
+                headers=exact_mutation(chat.user_id),
+            )
+            assert refused.status_code == 500, refused.text
+            assert error_of(refused)["detail"] == "internal_error"
+            assert (
+                refused.headers.get("X-HH-Identity-Format-Applied") == "string-v1"
+            )
+            assert snapshot(list_id) == before
+            assert chat.backend.calls == calls
+
+        # The list is still active: an exact item write commits normally.
+        added = await chat.client.post(
+            f"/api/shopping-lists/{list_id}/items",
+            json={"identity_format": "string-v1", "name": "Still active"},
+            headers=exact_mutation(chat.user_id),
+        )
+        assert added.status_code == 201, added.text
+        assert type(added.json()["position"]) is int
+
+        # Legacy positive control on an independent fixture.
+        legacy = await chat.client.patch(
+            f"/api/shopping-lists/{legacy_control['id']}",
+            json={"status": "completed"},
+            headers=post_headers(),
+        )
+        assert legacy.status_code == 200, legacy.text
+        assert legacy.json()["status"] == "completed"
+
+        # A valid exact status change still commits and returns the detail DTO.
+        valid = await chat.client.patch(
+            f"/api/shopping-lists/{exact_control['id']}",
+            json={"identity_format": "string-v1", "status": "completed"},
+            headers=exact_mutation(chat.user_id),
+        )
+        assert valid.status_code == 200, valid.text
+        assert valid.json()["status"] == "completed"
+        assert "created" not in valid.json() and "counts" not in valid.json()
+
+
+async def test_exact_message_source_f_domain_boundary(tmp_path):
+    """The exact write identity is F (1..2**62). Above it is refused before any source
+    lookup; the maximum itself parses and reaches the existing message lookup."""
+    async with chat_app(tmp_path, backend()) as chat:
+        conversation, assistant = await answered(chat)
+        base = {
+            "identity_format": "string-v1",
+            "source": "message",
+            "conversation_id": conversation,
+            "recipe_index": 0,
+        }
+        before = len(lists(chat))
+        ledger_before = len(chat.rows(ShoppingListRequest))
+        calls = chat.backend.calls  # the answer that produced the source, nothing more
+
+        for index, bad in enumerate((str(2**62 + 1), 2**62 + 1, True, "01")):
+            refused = await chat.client.post(
+                "/api/shopping-lists",
+                json={**base, "message_id": bad},
+                headers=exact_mutation(chat.user_id, f"shop-f-bad-{index}"),
+            )
+            assert refused.status_code == 400, bad
+            assert error_of(refused)["detail"] == "invalid_request", bad
+            assert len(lists(chat)) == before
+            assert len(chat.rows(ShoppingListRequest)) == ledger_before
+            assert chat.backend.calls == calls
+
+        at_maximum = await chat.client.post(
+            "/api/shopping-lists",
+            json={**base, "message_id": "4611686018427387904"},
+            headers=exact_mutation(chat.user_id, "shop-f-max"),
+        )
+        assert at_maximum.status_code == 404
+        assert error_of(at_maximum)["detail"] == "message_not_found"
+        assert len(lists(chat)) == before
+        assert len(chat.rows(ShoppingListRequest)) == ledger_before
+        assert chat.backend.calls == calls
+
+
+async def test_exact_replay_with_a_malformed_stored_source_refuses_without_effect(
+    tmp_path,
+):
+    """RA02-02 review: a same-key replay writes nothing; a malformed stored source makes
+    the exact projection refuse, with no extra ledger row, item change or provider call."""
+    async with chat_app(tmp_path, backend()) as chat:
+        conversation, assistant = await answered(chat)
+        body = exact_body(conversation, assistant)
+        first = await chat.client.post(
+            "/api/shopping-lists",
+            json=body,
+            headers=exact_mutation(chat.user_id, "shop-replay-malformed"),
+        )
+        assert first.status_code == 201, first.text
+        list_id = first.json()["id"]
+        with chat.base.factory() as db, db.begin():
+            db.execute(
+                sa.update(ShoppingList)
+                .where(ShoppingList.id == UUID(list_id))
+                .values(source_message_id=2**62 + 1)
+            )
+
+        def snapshot():
+            with chat.base.factory() as db:
+                row = db.get(ShoppingList, UUID(list_id))
+                ledger = db.scalars(sa.select(ShoppingListRequest)).all()
+                copied = db.scalars(
+                    sa.select(ShoppingListItem).where(
+                        ShoppingListItem.list_id == UUID(list_id)
+                    )
+                ).all()
+                return (
+                    (
+                        row.status,
+                        row.created_at,
+                        row.updated_at,
+                        row.source_message_id,
+                    ),
+                    [
+                        (r.id, r.idempotency_key, r.request_fingerprint, r.list_id)
+                        for r in ledger
+                    ],
+                    [
+                        (
+                            i.id,
+                            i.position,
+                            i.name,
+                            i.amount,
+                            i.state,
+                            i.created_at,
+                            i.updated_at,
+                        )
+                        for i in copied
+                    ],
+                )
+
+        before = snapshot()
+        calls = chat.backend.calls
+        for _ in range(2):
+            chat.clock.advance(minutes=5)
+            replay = await chat.client.post(
+                "/api/shopping-lists",
+                json=body,
+                headers=exact_mutation(chat.user_id, "shop-replay-malformed"),
+            )
+            assert replay.status_code == 500, replay.text
+            assert error_of(replay)["detail"] == "internal_error"
+            assert replay.headers.get("X-HH-Identity-Format-Applied") == "string-v1"
+            assert snapshot() == before
+            assert chat.backend.calls == calls
+
+
+@sqlite_only
+async def test_exact_replay_with_a_malformed_stored_item_refuses_without_effect(
+    tmp_path,
+):
+    """RA02-05/E06: SQLite can store an item position 2147483648; the same-key replay's
+    exact projection refuses it. Nothing is written, no provider is called, and the
+    key-conflict and tombstone precedences remain ahead of the projection."""
+    async with chat_app(tmp_path, backend()) as chat:
+        conversation, assistant = await answered(chat)
+        body = exact_body(conversation, assistant)
+        key = "shop-replay-malformed-item"
+        first = await chat.client.post(
+            "/api/shopping-lists", json=body, headers=exact_mutation(chat.user_id, key)
+        )
+        assert first.status_code == 201, first.text
+        list_id = first.json()["id"]
+        with chat.base.factory() as db, db.begin():
+            first_item = db.scalars(
+                sa.select(ShoppingListItem)
+                .where(ShoppingListItem.list_id == UUID(list_id))
+                .order_by(ShoppingListItem.position)
+            ).first()
+            db.execute(
+                sa.update(ShoppingListItem)
+                .where(ShoppingListItem.id == first_item.id)
+                .values(position=2147483648)
+            )
+
+        def snapshot():
+            with chat.base.factory() as db:
+                row = db.get(ShoppingList, UUID(list_id))
+                ledger = db.scalars(sa.select(ShoppingListRequest)).all()
+                copied = db.scalars(
+                    sa.select(ShoppingListItem)
+                    .where(ShoppingListItem.list_id == UUID(list_id))
+                    .order_by(ShoppingListItem.position)
+                ).all()
+                return (
+                    (row.status, row.created_at, row.updated_at),
+                    [
+                        (entry.id, entry.idempotency_key, entry.request_fingerprint, entry.list_id)
+                        for entry in ledger
+                    ],
+                    [
+                        (
+                            item.id,
+                            item.position,
+                            item.name,
+                            item.amount,
+                            item.state,
+                            item.created_at,
+                            item.updated_at,
+                        )
+                        for item in copied
+                    ],
+                )
+
+        before = snapshot()
+        calls = chat.backend.calls
+        for _ in range(2):
+            chat.clock.advance(minutes=5)
+            replay = await chat.client.post(
+                "/api/shopping-lists", json=body, headers=exact_mutation(chat.user_id, key)
+            )
+            assert replay.status_code == 500, replay.text
+            assert error_of(replay)["detail"] == "internal_error"
+            assert replay.headers.get("X-HH-Identity-Format-Applied") == "string-v1"
+            assert snapshot() == before
+            assert chat.backend.calls == calls
+
+        # Conflict precedence: a different request under the same key is decided before
+        # the stored projection is ever built.
+        mismatch = await chat.client.post(
+            "/api/shopping-lists",
+            json={**body, "item_states": [{"position": 0, "state": "purchased"}]},
+            headers=exact_mutation(chat.user_id, key),
+        )
+        assert mismatch.status_code == 409
+        assert error_of(mismatch)["detail"] == "shopping_list_key_reused"
+        assert snapshot() == before
+
+        # Tombstone precedence: deleting the list leaves the key consumed.
+        removed = await chat.client.delete(
+            f"/api/shopping-lists/{list_id}", headers=post_headers()
+        )
+        assert removed.status_code == 204
+        tombstone = await chat.client.post(
+            "/api/shopping-lists", json=body, headers=exact_mutation(chat.user_id, key)
+        )
+        assert tombstone.status_code == 409
+        assert error_of(tombstone)["detail"] == "shopping_list_deleted"
+        assert chat.backend.calls == calls
+
+
+# --- RA02-06 / E07: preserved legacy and default allocation at the boundary -------------
+
+
+async def test_the_legacy_and_default_allocators_reach_the_ordinary_maximum(tmp_path):
+    """The exact ceiling is not imposed on the legacy HTTP path or on the persistence
+    allocator's default (``max_position=None``): both still allocate 2147483647 from a
+    retained 2147483646. This is valid on either backend (the maximum is storable)."""
+    async with chat_app(tmp_path, backend()) as chat:
+        conversation, assistant = await answered(chat)
+        first = await saved(chat, message_body(conversation, assistant))
+        moment = chat.clock()
+        with chat.base.factory() as db, db.begin():
+            db.execute(
+                sa.delete(ShoppingListItem).where(
+                    ShoppingListItem.list_id == UUID(first["id"])
+                )
+            )
+            db.add(
+                ShoppingListItem(
+                    list_id=UUID(first["id"]),
+                    position=2147483646,
+                    name="near maximum",
+                    amount=None,
+                    state="unchecked",
+                    created_at=moment,
+                    updated_at=moment,
+                )
+            )
+
+        legacy = await chat.client.post(
+            f"/api/shopping-lists/{first['id']}/items",
+            json={"name": "legacy append"},
+            headers=post_headers(),
+        )
+        assert legacy.status_code == 201, legacy.text
+        assert legacy.json()["position"] == 2147483647
+        assert legacy.headers.get("X-HH-Identity-Format-Applied") is None
+
+        second = await saved(chat, message_body(conversation, assistant), key="list-2")
+        with chat.base.factory() as db, db.begin():
+            db.execute(
+                sa.delete(ShoppingListItem).where(
+                    ShoppingListItem.list_id == UUID(second["id"])
+                )
+            )
+            db.add(
+                ShoppingListItem(
+                    list_id=UUID(second["id"]),
+                    position=2147483646,
+                    name="near maximum",
+                    amount=None,
+                    state="unchecked",
+                    created_at=moment,
+                    updated_at=moment,
+                )
+            )
+        with chat.base.factory() as db, db.begin():
+            appended = shopping_store.add_item(
+                db,
+                chat.user_id,
+                UUID(second["id"]),
+                name="default allocator",
+                now=chat.clock(),
+                max_position=None,
+            )
+            assert appended.position == 2147483647
+
+        detail = await chat.client.get(f"/api/shopping-lists/{second['id']}")
+        assert [item["position"] for item in detail.json()["items"]] == [
+            2147483646,
+            2147483647,
+        ]
+
+
+@sqlite_only
+async def test_sqlite_legacy_and_default_allocators_have_no_exact_ceiling(tmp_path):
+    """Backend-attributed control: SQLite can store the ordinary INTEGER's successor, so
+    the legacy HTTP append and the default allocator demonstrate that neither applies the
+    exact ceiling. A PostgreSQL ordinary INTEGER could not hold these rows; that is why
+    this control is SQLite-scoped and the exact-mode refusal is proved separately."""
+    async with chat_app(tmp_path, backend()) as chat:
+        conversation, assistant = await answered(chat)
+        listing = await saved(chat, message_body(conversation, assistant))
+        moment = chat.clock()
+        with chat.base.factory() as db, db.begin():
+            db.execute(
+                sa.delete(ShoppingListItem).where(
+                    ShoppingListItem.list_id == UUID(listing["id"])
+                )
+            )
+            db.add(
+                ShoppingListItem(
+                    list_id=UUID(listing["id"]),
+                    position=2147483647,
+                    name="at maximum",
+                    amount=None,
+                    state="unchecked",
+                    created_at=moment,
+                    updated_at=moment,
+                )
+            )
+
+        legacy = await chat.client.post(
+            f"/api/shopping-lists/{listing['id']}/items",
+            json={"name": "legacy successor"},
+            headers=post_headers(),
+        )
+        assert legacy.status_code == 201, legacy.text
+        assert legacy.json()["position"] == 2147483648
+
+        with chat.base.factory() as db, db.begin():
+            appended = shopping_store.add_item(
+                db,
+                chat.user_id,
+                UUID(listing["id"]),
+                name="default successor",
+                now=chat.clock(),
+                max_position=None,
+            )
+            assert appended.position == 2147483649
+
+        detail = await chat.client.get(f"/api/shopping-lists/{listing['id']}")
+        assert [item["position"] for item in detail.json()["items"]] == [
+            2147483647,
+            2147483648,
+            2147483649,
+        ]
+
+
+@postgres_only
+@pytest.mark.postgres
+async def test_postgres_concurrent_exact_appends_commit_exactly_one_maximum(
+    database_backend, tmp_path
+):
+    """E07 / REM-05 R02: real row-lock contention, not scheduling order.
+
+    The leader is a checked-out physical connection with an OPEN transaction that has
+    already appended the last ordinary position (2147483647), so it holds the list row's
+    write lock. A distinct physical connection starts the follower's actual ``add_item``
+    and blocks on that lock. A third, autocommit observer connection must see
+    ``pg_blocking_pids(follower_pid)`` contain the leader's backend PID *before* the
+    leader is allowed to commit. Only then does the leader commit; the follower wakes,
+    reads the committed maximum, and refuses with ``ShoppingItemPositionExhausted``.
+
+    Discrimination: this fixture cannot pass by mere sequential scheduling. The leader
+    is deliberately uncommitted while the follower is observed; if the follower were not
+    actually blocked by the leader, the blocking observation would fail. If the follower
+    had already finished before the observation, the ``future.done()`` check would fail.
+    The observation is made on a fresh autocommit connection, not on a stale snapshot.
+    """
+    engine = None
+    leader = None
+    executor = None
+    leader_committed = False
+
+    initial_at = SHOP_NOW
+    leader_at = SHOP_NOW + timedelta(minutes=1)
+    follower_at = SHOP_NOW + timedelta(minutes=2)
+    assert initial_at < leader_at < follower_at
+    known_fingerprint = "a" * 64
+    ledger_id = uuid4()
+
+    try:
+        database = database_backend.new_database(schema="migrations", tmp_path=tmp_path)
+        engine = database.app_engine()
+        # The initial verification is inside the engine's disposal scope.
+        verify_database(engine, database)
+        factory = create_session_factory(engine)
+
+        # 1. Seed and commit: list, item at max-1, and a real ledger association.
+        with factory() as db, db.begin():
+            user = User()
+            db.add(user)
+            db.flush()
+            user_id = user.id
+            listing = ShoppingList(
+                user_id=user_id,
+                title="race",
+                status="active",
+                source_kind="message",
+                source_message_id=1,
+                source_recipe_index=0,
+                idempotency_key="pg-race",
+                request_fingerprint=known_fingerprint,
+                created_at=initial_at,
+                updated_at=initial_at,
+            )
+            db.add(listing)
+            db.flush()
+            list_id = listing.id
+            db.add(
+                ShoppingListItem(
+                    list_id=list_id,
+                    position=2147483646,
+                    name="near maximum",
+                    amount=None,
+                    state="unchecked",
+                    created_at=initial_at,
+                    updated_at=initial_at,
+                )
+            )
+            db.add(
+                ShoppingListRequest(
+                    id=ledger_id,
+                    user_id=user_id,
+                    idempotency_key="pg-race-ledger",
+                    request_fingerprint=known_fingerprint,
+                    list_id=list_id,
+                    created_at=initial_at,
+                )
+            )
+
+        def durable_state():
+            with factory() as db:
+                row = db.get(ShoppingList, list_id)
+                ledger = db.scalars(sa.select(ShoppingListRequest)).all()
+                copied = db.scalars(
+                    sa.select(ShoppingListItem)
+                    .where(ShoppingListItem.list_id == list_id)
+                    .order_by(ShoppingListItem.position)
+                ).all()
+                return (
+                    (row.status, row.created_at, row.updated_at, row.request_fingerprint),
+                    [
+                        (
+                            entry.id,
+                            entry.user_id,
+                            entry.idempotency_key,
+                            entry.request_fingerprint,
+                            entry.list_id,
+                            entry.created_at,
+                        )
+                        for entry in ledger
+                    ],
+                    [
+                        (
+                            item.id,
+                            item.position,
+                            item.name,
+                            item.amount,
+                            item.state,
+                            item.created_at,
+                            item.updated_at,
+                        )
+                        for item in copied
+                    ],
+                )
+
+        seeded = durable_state()
+        seeded_items = seeded[2]
+        seeded_ledger = seeded[1]
+        assert len(seeded_items) == 1 and seeded_items[0][1] == 2147483646
+        assert seeded_ledger == [
+            (ledger_id, user_id, "pg-race-ledger", known_fingerprint, list_id, initial_at)
+        ]
+
+        # 2. Leader: own checked-out physical connection, open transaction, actual
+        #    add_item. It holds the list row lock and is NOT committed.
+        leader = factory()
+        leader_connection = leader.connection()
+        leader_pid = leader_connection.exec_driver_sql("SELECT pg_backend_pid()").scalar()
+        leader_item = shopping_store.add_item(
+            leader,
+            user_id,
+            list_id,
+            name="leader",
+            now=leader_at,
+            max_position=2147483647,
+        )
+        assert leader_item.position == 2147483647
+        expected_leader = (
+            leader_item.id,
+            leader_item.position,
+            leader_item.name,
+            leader_item.amount,
+            leader_item.state,
+            leader_item.created_at,
+            leader_item.updated_at,
+        )
+        assert expected_leader[3] is None and expected_leader[4] == "unchecked"
+
+        # 3. Follower: a distinct physical connection in its own thread. It publishes
+        #    its backend PID and then calls the same actual add_item. Nothing in the
+        #    locked path waits on an event or barrier.
+        follower_ready = threading.Event()
+        holder: dict[str, object] = {}
+
+        def follower_work():
+            try:
+                with factory() as db, db.begin():
+                    connection = db.connection()
+                    pid = connection.exec_driver_sql("SELECT pg_backend_pid()").scalar()
+                    connection.exec_driver_sql("SET LOCAL statement_timeout = '20s'")
+                    holder["pid"] = pid
+                    follower_ready.set()
+                    shopping_store.add_item(
+                        db,
+                        user_id,
+                        list_id,
+                        name="follower",
+                        now=follower_at,
+                        max_position=2147483647,
+                    )
+                return None
+            except Exception as exc:  # classified by the test, never hidden
+                return exc
+
+        executor = ThreadPoolExecutor(max_workers=1)
+        follower_future = executor.submit(follower_work)
+        assert follower_ready.wait(15), "the follower never checked out its connection"
+        follower_pid = holder["pid"]
+        assert follower_pid != leader_pid
+
+        # 4. Positively observe the database lock wait before any commit.
+        blocked = False
+        observed_wait = None
+        with engine.connect() as observer:
+            observer = observer.execution_options(isolation_level="AUTOCOMMIT")
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                blockers = observer.execute(
+                    sa.text("SELECT pg_blocking_pids(:pid)"), {"pid": follower_pid}
+                ).scalar()
+                if leader_pid in (blockers or ()):
+                    blocked = True
+                    observed_wait = observer.execute(
+                        sa.text(
+                            "SELECT wait_event_type, wait_event FROM pg_stat_activity "
+                            "WHERE pid = :pid"
+                        ),
+                        {"pid": follower_pid},
+                    ).first()
+                    break
+                assert not follower_future.done(), (
+                    "the follower finished without ever being observed blocked"
+                )
+                time.sleep(0.05)
+        assert blocked, (
+            f"follower {follower_pid} was never observed blocked by leader {leader_pid}"
+        )
+        assert not follower_future.done()  # still waiting at the observation
+
+        # 5. Release the leader only after the lock observation.
+        leader.commit()
+        leader_committed = True
+        outcome = follower_future.result(timeout=30)
+        if not isinstance(outcome, shopping_store.ShoppingItemPositionExhausted):
+            if isinstance(outcome, Exception):
+                raise AssertionError(
+                    f"unexpected follower outcome: {type(outcome).__name__}: {outcome}"
+                ) from outcome
+            raise AssertionError(f"the follower appended unexpectedly: {outcome!r}")
+
+        # 6. Durable final state: seeded item + leader's only; ledger untouched.
+        final = durable_state()
+        assert len(final[2]) == 2
+        assert final[2][0] == seeded_items[0]
+        assert final[2][1] == expected_leader
+        assert final[1] == seeded_ledger
+        assert final[0][0] == "active"
+        assert final[0][1] == initial_at          # created_at never moves
+        assert final[0][2] == leader_at           # leader-only list timestamp
+        assert final[0][3] == known_fingerprint
+        assert observed_wait is not None
+    finally:
+        # Cleanup order: leader release, worker join, engine disposal. Each stage is
+        # attempted even if an earlier one raises, and no failure is suppressed.
+        try:
+            if leader is not None:
+                try:
+                    if not leader_committed:
+                        leader.rollback()
+                finally:
+                    leader.close()
+        finally:
+            try:
+                if executor is not None:
+                    executor.shutdown(wait=True)
+            finally:
+                if engine is not None:
+                    engine.dispose()
+
+
+async def test_exact_append_stops_at_the_item_position_maximum(tmp_path):
+    """RA02-06: the successor is checked under the same lock before any row is added. A
+    retained item at 2147483646 lets an exact append reach 2147483647; the next would be
+    2147483648 and is refused with no row, timestamp or provider change."""
+    async with chat_app(tmp_path, backend()) as chat:
+        conversation, assistant = await answered(chat)
+        listing = await saved(chat, message_body(conversation, assistant))
+        list_id = listing["id"]
+        moment = chat.clock()
+        with chat.base.factory() as db, db.begin():
+            db.execute(
+                sa.delete(ShoppingListItem).where(
+                    ShoppingListItem.list_id == UUID(list_id)
+                )
+            )
+            db.add(
+                ShoppingListItem(
+                    list_id=UUID(list_id),
+                    position=2147483646,
+                    name="near maximum",
+                    amount=None,
+                    state="unchecked",
+                    created_at=moment,
+                    updated_at=moment,
+                )
+            )
+
+        first = await chat.client.post(
+            f"/api/shopping-lists/{list_id}/items",
+            json={"identity_format": "string-v1", "name": "at maximum"},
+            headers=exact_mutation(chat.user_id),
+        )
+        assert first.status_code == 201, first.text
+        assert first.json()["position"] == 2147483647
+        assert type(first.json()["position"]) is int
+
+        def state():
+            with chat.base.factory() as db:
+                row = db.get(ShoppingList, UUID(list_id))
+                copied = db.scalars(
+                    sa.select(ShoppingListItem)
+                    .where(ShoppingListItem.list_id == UUID(list_id))
+                    .order_by(ShoppingListItem.position)
+                ).all()
+                ledger = db.scalars(sa.select(ShoppingListRequest)).all()
+                return (
+                    (
+                        row.status,
+                        row.created_at,
+                        row.updated_at,
+                        row.request_fingerprint,
+                    ),
+                    [
+                        (
+                            item.id,
+                            item.position,
+                            item.name,
+                            item.amount,
+                            item.state,
+                            item.created_at,
+                            item.updated_at,
+                        )
+                        for item in copied
+                    ],
+                    [
+                        (request.id, request.idempotency_key, request.request_fingerprint, request.list_id)
+                        for request in ledger
+                    ],
+                )
+
+        before = state()
+        calls = chat.backend.calls
+        for _ in range(2):
+            # A hidden commit would move the item/list timestamp to this later clock.
+            chat.clock.advance(minutes=5)
+            refused = await chat.client.post(
+                f"/api/shopping-lists/{list_id}/items",
+                json={"identity_format": "string-v1", "name": "beyond maximum"},
+                headers=exact_mutation(chat.user_id),
+            )
+            assert refused.status_code == 500, refused.text
+            assert error_of(refused)["detail"] == "internal_error"
+            assert (
+                refused.headers.get("X-HH-Identity-Format-Applied") == "string-v1"
+            )
+            assert state() == before
+            assert chat.backend.calls == calls
+
+        detail = await chat.client.get(
+            f"/api/shopping-lists/{list_id}", headers=exact_read(chat.user_id)
+        )
+        assert detail.status_code == 200, detail.text
+        positions = [item["position"] for item in detail.json()["items"]]
+        assert positions == [2147483646, 2147483647]
+        assert all(type(position) is int for position in positions)
+
+
+@sqlite_only
+async def test_exact_item_reads_and_edits_refuse_out_of_domain_stored_positions(
+    tmp_path,
+):
+    """SQLite can store position 2147483648; PostgreSQL Integer cannot. Exact projection
+    refuses it (read) and rolls back a deterministic edit; legacy is unchanged."""
+    async with chat_app(tmp_path, backend()) as chat:
+        conversation, assistant = await answered(chat)
+        listing = await saved(chat, message_body(conversation, assistant))
+        list_id = listing["id"]
+        moment = chat.clock()
+        with chat.base.factory() as db, db.begin():
+            db.execute(
+                sa.delete(ShoppingListItem).where(
+                    ShoppingListItem.list_id == UUID(list_id)
+                )
+            )
+            item = ShoppingListItem(
+                list_id=UUID(list_id),
+                position=2147483648,
+                name="out of domain",
+                amount=None,
+                state="unchecked",
+                created_at=moment,
+                updated_at=moment,
+            )
+            db.add(item)
+            db.flush()
+            item_id = item.id
+
+        refused_read = await chat.client.get(
+            f"/api/shopping-lists/{list_id}", headers=exact_read(chat.user_id)
+        )
+        assert refused_read.status_code == 500
+        assert error_of(refused_read)["detail"] == "internal_error"
+
+        legacy_read = await chat.client.get(f"/api/shopping-lists/{list_id}")
+        assert legacy_read.status_code == 200
+        assert legacy_read.json()["items"][0]["position"] == 2147483648
+
+        def snapshot():
+            with chat.base.factory() as db:
+                row = db.get(ShoppingList, UUID(list_id))
+                stored_item = db.get(ShoppingListItem, item_id)
+                ledger = db.scalars(sa.select(ShoppingListRequest)).all()
+                return (
+                    (row.status, row.created_at, row.updated_at, row.request_fingerprint),
+                    (
+                        stored_item.id,
+                        stored_item.position,
+                        stored_item.name,
+                        stored_item.amount,
+                        stored_item.state,
+                        stored_item.created_at,
+                        stored_item.updated_at,
+                    ),
+                    [
+                        (entry.id, entry.idempotency_key, entry.request_fingerprint, entry.list_id)
+                        for entry in ledger
+                    ],
+                )
+
+        before = snapshot()
+        calls = chat.backend.calls
+        for _ in range(2):
+            # The list is deliberately locked through an UPDATE and then rolled back;
+            # this proves no business state (and no list timestamp) survived.
+            chat.clock.advance(minutes=5)
+            refused_edit = await chat.client.patch(
+                f"/api/shopping-lists/{list_id}/items/{item_id}",
+                json={"identity_format": "string-v1", "name": "changed"},
+                headers=exact_mutation(chat.user_id),
+            )
+            assert refused_edit.status_code == 500
+            assert error_of(refused_edit)["detail"] == "internal_error"
+            assert snapshot() == before
+            assert chat.backend.calls == calls
+
+        legacy_edit = await chat.client.patch(
+            f"/api/shopping-lists/{list_id}/items/{item_id}",
+            json={"name": "changed"},
+            headers=post_headers(),
+        )
+        assert legacy_edit.status_code == 200, legacy_edit.text
+        assert legacy_edit.json()["name"] == "changed"
+
+
+async def test_exact_ledger_first_creation_replay_mismatch_and_tombstone(tmp_path):
+    async with chat_app(tmp_path, backend()) as chat:
+        conversation, assistant = await answered(chat)
+        body = exact_body(conversation, assistant)
+
+        first = await chat.client.post(
+            "/api/shopping-lists", json=body, headers=exact_mutation(chat.user_id, "shop-1")
+        )
+        assert first.status_code == 201, first.text
+        assert first.json()["created"] is True
+        assert "Idempotent-Replayed" not in first.headers  # first creation is not a replay
+        assert first.json()["source"]["message_id"] == str(assistant)
+        assert isinstance(first.json()["source"]["recipe_index"], int)
+        assert isinstance(first.json()["items"][0]["position"], int)
+        list_id = first.json()["id"]
+
+        replay = await chat.client.post(
+            "/api/shopping-lists", json=body, headers=exact_mutation(chat.user_id, "shop-1")
+        )
+        assert replay.status_code == 200
+        assert replay.headers.get("Idempotent-Replayed") == "true"
+        assert replay.json()["created"] is False
+        assert replay.json()["id"] == list_id
+
+        mismatch = await chat.client.post(
+            "/api/shopping-lists",
+            json={**body, "item_states": [{"position": 0, "state": "purchased"}]},
+            headers=exact_mutation(chat.user_id, "shop-1"),
+        )
+        assert mismatch.status_code == 409
+        assert error_of(mismatch)["detail"] == "shopping_list_key_reused"
+
+        removed = await chat.client.delete(
+            f"/api/shopping-lists/s1~{list_id}", headers=exact_mutation(chat.user_id)
+        )
+        assert removed.status_code == 204
+
+        tombstone = await chat.client.post(
+            "/api/shopping-lists", json=body, headers=exact_mutation(chat.user_id, "shop-1")
+        )
+        assert tombstone.status_code == 409
+        assert error_of(tombstone)["detail"] == "shopping_list_deleted"
+        assert lists(chat) == []

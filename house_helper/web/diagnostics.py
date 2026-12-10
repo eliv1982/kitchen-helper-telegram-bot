@@ -90,10 +90,22 @@ CATALOGUE: dict[str, ErrorSpec] = {
         "Укажите объем целым числом в миллилитрах: стакан — от 50 до 1000, "
         "чайная ложка — от 1 до 20, столовая ложка — от 5 до 50.",
     ),
+    # PP-01-A2-3 WP-1: the exact identity protocol.
+    "invalid_identity_format": _spec(400, "Формат идентификаторов указан неверно."),
+    "unsupported_identity_format": _spec(
+        400, "Этот формат идентификаторов не поддерживается."
+    ),
+    "identity_guard_required": _spec(
+        400, "В запросе нет обязательного признака формата идентификаторов."
+    ),
     # Who and what
     "not_authenticated": _spec(401, "Войдите в аккаунт, чтобы продолжить."),
+    "session_mismatch": _spec(409, "Сессия не совпадает с ожидаемым аккаунтом."),
     "conversation_not_found": _spec(404, "Диалог не найден."),
     "message_not_found": _spec(404, "Этот ответ не найден: возможно, он уже удален."),
+    "turn_not_found": _spec(
+        404, "Сведения об этом запросе недоступны: возможно, он уже удален."
+    ),
     "favorite_not_found": _spec(404, "Этого рецепта нет в избранном."),
     "recipe_not_found": _spec(404, "В этом ответе нет такого рецепта."),
     # PP-01-A2-1: the durable recipe context of a message.
@@ -257,7 +269,25 @@ class ApiError(Exception):
         return self.spec.message.format(**self.format_values)
 
 
-def error_body(error: ApiError, correlation_id: str) -> dict[str, Any]:
+# The frozen M string-identity domain (Contract §2.1). It is used here only to decide
+# whether the *optional* accepted-error `user_message_id` is representable in exact mode.
+# An unrepresentable value is omitted; it is never stringified, replaced with another
+# value, or allowed to replace the original public error.
+_M_IDENTITY_MIN = 1
+_M_IDENTITY_MAX = 9223372036854775807
+
+
+def _representable_m_identity(value: Any) -> bool:
+    return (
+        not isinstance(value, bool)
+        and isinstance(value, int)
+        and _M_IDENTITY_MIN <= value <= _M_IDENTITY_MAX
+    )
+
+
+def error_body(
+    error: ApiError, correlation_id: str, *, exact: bool = False
+) -> dict[str, Any]:
     body: dict[str, Any] = {
         "detail": error.code,
         "message": error.message,
@@ -268,20 +298,34 @@ def error_body(error: ApiError, correlation_id: str) -> dict[str, Any]:
     if retry_after is not None:
         body["retry_after_seconds"] = retry_after
     if error.user_message_id is not None:
-        body["user_message_id"] = error.user_message_id
-    body.update(error.extra_body)
+        # PP-01-A2-3: the message identity is a canonical M string in exact mode; the
+        # legacy surface keeps the JSON number it always sent. The member is optional
+        # (Contract §3.6, §5.3 / AC-23): in exact mode an unrepresentable stored value is
+        # omitted rather than stringified, while the original status, code, retry semantics
+        # and every other valid field are preserved (RA02-01).
+        if not exact:
+            body["user_message_id"] = error.user_message_id
+        elif _representable_m_identity(error.user_message_id):
+            body["user_message_id"] = str(error.user_message_id)
+    for name, value in error.extra_body.items():
+        if exact and name == "reset_boundary":
+            body[name] = str(value)  # B is a canonical string in exact mode
+        else:
+            body[name] = value
     return body
 
 
 def error_response(
-    error: ApiError, correlation_id: str, headers: dict[str, str]
+    error: ApiError, correlation_id: str, headers: dict[str, str], *, exact: bool = False
 ) -> JSONResponse:
     extra = dict(headers)
     retry_after = RETRY_AFTER_SECONDS.get(error.code)
     if retry_after is not None:
         extra["Retry-After"] = str(retry_after)
     return JSONResponse(
-        error_body(error, correlation_id), status_code=error.spec.status, headers=extra
+        error_body(error, correlation_id, exact=exact),
+        status_code=error.spec.status,
+        headers=extra,
     )
 
 

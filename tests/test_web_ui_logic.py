@@ -483,10 +483,30 @@ def test_the_page_formats_every_practical_fraction_and_unit_as_the_server_side_r
     assert _reference_measure(19, 20, "glass") == "0,95 вашего стакана"
 
 
+# PP-01-A2-3 WP-1 bounded test-only scope amendment (Owner-authorized 2026-12-03):
+# these five codes are produced only by the exact identity protocol. The legacy page never
+# negotiates exact mode, so it has no CODE_MESSAGES words for them yet. WP-2 must add the
+# page copy and remove this exemption (a mandatory WP-2 acceptance obligation). No other
+# code is exempt: every legacy-reachable catalogue code still needs exactly matching words.
+# The pre-existing /auth/logout "session_mismatch" flow is rendered by its own
+# TEXT.logoutMismatch path and never consults CODE_MESSAGES; it is unaffected.
+EXACT_ONLY_CODE_MESSAGES = frozenset(
+    {
+        "invalid_identity_format",
+        "unsupported_identity_format",
+        "identity_guard_required",
+        "session_mismatch",
+        "turn_not_found",
+    }
+)
+
+
 def test_every_error_the_server_can_name_has_the_same_words_in_the_page():
     words = _crosscheck("texts")["CODE_MESSAGES"]
 
     for code, spec in CATALOGUE.items():
+        if code in EXACT_ONLY_CODE_MESSAGES:
+            continue
         assert words.get(code) == spec.message, code
     # What the page adds is for the /auth endpoints and the code of a turn that failed while its
     # reply was stored: never a second wording of a catalogue code.

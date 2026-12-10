@@ -8,17 +8,28 @@ that two callers for one conversation never both get to answer. It is not the fu
 R5 lifecycle, whose pieces this module does not have (see turns.py).
 """
 
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import timedelta
 from uuid import uuid4
 
 import pytest
 import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
 
 from house_helper.persistence import turns
 from house_helper.persistence.conversations import ConversationNotFound, create_conversation
-from house_helper.persistence.models import Conversation, FailureKind, Message, TurnRequest, TurnStatus, User
+from house_helper.persistence.models import (
+    Conversation,
+    FailureKind,
+    Message,
+    MessageRecipe,
+    TurnRequest,
+    TurnStatus,
+    User,
+)
 from house_helper.persistence.turns import (
     Claim,
     CompletedTurn,
@@ -991,3 +1002,494 @@ def test_the_record_that_an_attempt_began_survives_a_restart_of_the_process(engi
 
     with pytest.raises(TurnAttempted):
         begin(fresh, user_id, conversation_id, now=NOW + LEASE + timedelta(hours=1), reclaim=False)
+
+
+# --- PP-01-A2-3 WP-1: the read-only status projection -------------------------------------
+
+
+def read_status(factory, user, conversation, key="k-1", now=NOW):
+    with factory() as db, db.begin():
+        return turns.read_turn_status(
+            db,
+            user_id=user,
+            conversation_id=conversation,
+            idempotency_key=key,
+            now=now,
+        )
+
+
+def expire(factory, model, *, now=NOW, **values):
+    """Move a row's expiry one second past `now` (created_at stays NOW)."""
+    target = NOW + timedelta(seconds=1)
+    with factory() as db, db.begin():
+        db.execute(
+            sa.update(model)
+            .where(model.expires_at.is_not(None))
+            .values(expires_at=target, **values)
+        )
+
+
+def test_the_status_projection_reports_a_completed_turn(factory, user_id, conversation_id):
+    claim = begin(factory, user_id, conversation_id, text="q1")
+    complete(factory, claim)
+
+    view = read_status(factory, user_id, conversation_id)
+
+    assert view is not None
+    assert view.status == TurnStatus.COMPLETED.value
+    assert view.user_message_text == "q1"
+    assert view.assistant_message_id is not None
+    assert view.conversation_id == conversation_id
+
+
+def test_the_status_projection_is_scoped_to_owner_conversation_and_key(
+    factory, user_id, conversation_id
+):
+    claim = begin(factory, user_id, conversation_id, text="q1")
+    complete(factory, claim)
+    stranger = run(factory, new_user)
+
+    assert read_status(factory, user_id, conversation_id, key="absent") is None
+    with pytest.raises(ConversationNotFound):
+        read_status(factory, stranger, conversation_id)
+    other_conversation = run(
+        factory, lambda db: create_conversation(db, user_id, now=NOW)
+    ).id
+    assert read_status(factory, user_id, other_conversation) is None
+
+
+def test_the_status_projection_does_not_expose_an_answer_before_completion(
+    factory, user_id, conversation_id
+):
+    begin(factory, user_id, conversation_id, text="q1")
+
+    view = read_status(factory, user_id, conversation_id)
+
+    assert view is not None
+    assert view.status == TurnStatus.PROCESSING.value
+    assert view.assistant_message_id is None
+
+
+def test_the_status_projection_keeps_the_turn_and_message_clocks_independent(
+    factory, user_id, conversation_id
+):
+    claim = begin(factory, user_id, conversation_id, text="q1")
+    done = complete(factory, claim)
+
+    # Turn expired, user and assistant messages retained.
+    expire(factory, TurnRequest)
+    later = NOW + timedelta(seconds=2)
+    assert read_status(factory, user_id, conversation_id, now=later) is None
+
+    # Restore the turn; expire the retained user message instead.
+    with factory() as db, db.begin():
+        db.execute(sa.update(TurnRequest).values(expires_at=NOW + YEAR))
+        db.execute(
+            sa.update(Message)
+            .where(Message.id == claim.user_message_id)
+            .values(expires_at=NOW + timedelta(seconds=1))
+        )
+    assert read_status(factory, user_id, conversation_id, now=later) is None
+
+    # Restore the user message; expire the assistant answer of a completed turn.
+    with factory() as db, db.begin():
+        db.execute(
+            sa.update(Message)
+            .where(Message.id == claim.user_message_id)
+            .values(expires_at=NOW + YEAR)
+        )
+        db.execute(
+            sa.update(Message)
+            .where(Message.id == done.assistant_message.id)
+            .values(expires_at=NOW + timedelta(seconds=1))
+        )
+    assert read_status(factory, user_id, conversation_id, now=later) is None
+
+
+def test_the_status_projection_reports_a_failed_turns_public_code(
+    factory, user_id, conversation_id
+):
+    claim = begin(factory, user_id, conversation_id, text="q1")
+    fail(factory, claim, code="provider_timeout")
+
+    view = read_status(factory, user_id, conversation_id)
+
+    assert view is not None
+    assert view.status == TurnStatus.FAILED.value
+    assert view.error_code == "provider_timeout"
+    assert view.assistant_message_id is None
+
+
+def test_the_status_projection_is_read_only(factory, user_id, conversation_id):
+    claim = begin(factory, user_id, conversation_id, text="q1")
+    complete(factory, claim)
+    before = turn_rows(factory)
+
+    read_status(factory, user_id, conversation_id)
+
+    after = turn_rows(factory)
+    assert [(row.id, row.status, row.attempt_count, row.updated_at) for row in after] == [
+        (row.id, row.status, row.attempt_count, row.updated_at) for row in before
+    ]
+
+
+# --- PP-01-A2-3 WP-1 remediation F01: autoflush and row locking ---------------------------
+
+
+@contextmanager
+def recorded(engine):
+    """Every SQL statement the engine executes inside the block."""
+    seen: list[str] = []
+
+    def record(connection, cursor, statement, parameters, context, executemany):
+        seen.append(statement)
+
+    sa.event.listen(engine, "before_cursor_execute", record)
+    try:
+        yield seen
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", record)
+
+
+def writes(statements):
+    return [
+        statement
+        for statement in statements
+        if re.match(r"\s*(INSERT|UPDATE|DELETE)", statement, re.I)
+    ]
+
+
+def locks(statements):
+    return [
+        statement
+        for statement in statements
+        if "for update" in statement.lower() or "for share" in statement.lower()
+    ]
+
+
+def test_a_clean_session_is_not_written_or_locked(engine, factory, user_id, conversation_id):
+    claim = begin(factory, user_id, conversation_id, text="q1")
+    complete(factory, claim)
+    stranger = run(factory, new_user)
+
+    with factory() as db:
+        # Success, missing-turn and ownership-refusal paths, each on a clean session.
+        for key, user in (("k-1", user_id), ("absent", user_id)):
+            with recorded(engine) as seen:
+                view = turns.read_turn_status(
+                    db,
+                    user_id=user,
+                    conversation_id=conversation_id,
+                    idempotency_key=key,
+                    now=NOW,
+                )
+            if key == "k-1":
+                assert view is not None and view.status == TurnStatus.COMPLETED.value
+            else:
+                assert view is None
+            assert writes(seen) == []
+            assert locks(seen) == []
+
+        with recorded(engine) as seen:
+            with pytest.raises(ConversationNotFound):
+                turns.read_turn_status(
+                    db,
+                    user_id=stranger,
+                    conversation_id=conversation_id,
+                    idempotency_key="k-1",
+                    now=NOW,
+                )
+        assert writes(seen) == []
+        assert locks(seen) == []
+
+
+def test_the_projection_never_flushes_a_caller_owned_dirty_session(
+    engine, factory, user_id, conversation_id
+):
+    claim = begin(factory, user_id, conversation_id, text="q1")
+    done = complete(factory, claim)
+    assistant_id = done.assistant_message.id
+    stranger = run(factory, new_user)
+
+    with factory() as db:
+        conversation = db.get(Conversation, conversation_id)
+        deleted = db.get(Message, assistant_id)
+        original_updated_at = conversation.updated_at
+        # Three caller-owned states: a dirty attribute, a pending insert and a pending
+        # delete. None may be flushed, committed, expunged or otherwise altered by a read.
+        # Deleting the assistant message would violate the turn request's NO ACTION foreign
+        # key if it were flushed, so a flush cannot hide here.
+        conversation.updated_at = NOW + timedelta(days=1)
+        db.add(
+            Message(
+                conversation_id=conversation_id,
+                role="assistant",
+                content="pending and never committed",
+                created_at=NOW,
+                expires_at=NOW + YEAR,
+            )
+        )
+        db.delete(deleted)
+        assert db.new and db.dirty and deleted in db.deleted
+
+        for key, expectation in (("k-1", "found"), ("absent", None)):
+            with recorded(engine) as seen:
+                view = turns.read_turn_status(
+                    db,
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                    idempotency_key=key,
+                    now=NOW,
+                )
+            assert (view is not None) if expectation == "found" else (view is None)
+            assert writes(seen) == []
+            assert locks(seen) == []
+            assert db.new and db.dirty and deleted in db.deleted
+
+        # Ownership refusal is the third path: it must not flush either.
+        with recorded(engine) as seen:
+            with pytest.raises(ConversationNotFound):
+                turns.read_turn_status(
+                    db,
+                    user_id=stranger,
+                    conversation_id=conversation_id,
+                    idempotency_key="k-1",
+                    now=NOW,
+                )
+        assert writes(seen) == []
+        assert locks(seen) == []
+        assert db.new and db.dirty and deleted in db.deleted
+
+        # The caller's state is still the caller's: rolling it back restores the pending
+        # delete and leaves the database exactly as it was before the read.
+        db.rollback()
+        assert deleted not in db.deleted
+
+    with factory() as fresh:
+        assert fresh.get(Conversation, conversation_id).updated_at == original_updated_at
+        assert fresh.scalar(sa.select(sa.func.count()).select_from(Message)) == 2
+        restored = fresh.get(Message, assistant_id)
+        assert restored is not None and restored.content == "a1"
+
+
+# --- PP-01-A2-3 WP-1 remediation F06: schema-level association evidence -------------------
+
+
+def test_the_schema_requires_the_user_message_association(factory, user_id, conversation_id):
+    with pytest.raises(IntegrityError):
+        with factory() as db, db.begin():
+            db.execute(
+                sa.insert(TurnRequest).values(
+                    id=uuid4(),
+                    conversation_id=conversation_id,
+                    idempotency_key="no-user-message",
+                    request_fingerprint="0" * 64,
+                    status=TurnStatus.PENDING.value,
+                    user_message_id=None,  # NOT NULL: there is no request without input
+                    user_message_role="user",
+                    created_at=NOW,
+                    updated_at=NOW,
+                    expires_at=NOW + YEAR,
+                )
+            )
+
+
+def test_the_schema_refuses_a_pinned_role_metadata_mismatch(
+    factory, user_id, conversation_id
+):
+    """The role metadata is checked independently of the association (CHECK)."""
+    with factory() as db, db.begin():
+        message = Message(
+            conversation_id=conversation_id,
+            role="user",
+            content="q2",
+            created_at=NOW,
+            expires_at=NOW + YEAR,
+        )
+        db.add(message)
+        db.flush()
+        message_id = message.id
+
+    with pytest.raises(IntegrityError):
+        with factory() as db, db.begin():
+            db.execute(
+                sa.insert(TurnRequest).values(
+                    id=uuid4(),
+                    conversation_id=conversation_id,
+                    idempotency_key="pinned-role-mismatch",
+                    request_fingerprint="0" * 64,
+                    status=TurnStatus.PENDING.value,
+                    user_message_id=message_id,
+                    user_message_role="assistant",  # CHECK user_message_role_is_user
+                    created_at=NOW,
+                    updated_at=NOW,
+                    expires_at=NOW + YEAR,
+                )
+            )
+
+
+def test_the_schema_refuses_the_pinned_role_check_when_the_fk_would_match(
+    factory, user_id, conversation_id
+):
+    """F06 residual: a real assistant parent and submitted metadata 'assistant' satisfy
+    the composite FK exactly, so only the pinned user-role CHECK can refuse the row."""
+    with factory() as db, db.begin():
+        message = Message(
+            conversation_id=conversation_id,
+            role="assistant",
+            content="an answer, not a question",
+            created_at=NOW,
+            expires_at=NOW + YEAR,
+        )
+        db.add(message)
+        db.flush()
+        message_id = message.id
+
+    before = count(factory, TurnRequest)
+    with pytest.raises(IntegrityError) as raised:
+        with factory() as db, db.begin():
+            db.execute(
+                sa.insert(TurnRequest).values(
+                    id=uuid4(),
+                    conversation_id=conversation_id,
+                    idempotency_key="role-check-alone",
+                    request_fingerprint="0" * 64,
+                    status=TurnStatus.PENDING.value,
+                    user_message_id=message_id,
+                    user_message_role="assistant",  # FK target matches; only the CHECK refuses
+                    created_at=NOW,
+                    updated_at=NOW,
+                    expires_at=NOW + YEAR,
+                )
+            )
+
+    # Named evidence that the pinned-role CHECK, not the composite FK, is what failed.
+    assert "user_message_role_is_user" in str(raised.value)
+    assert "fk_turn_requests_user_message" not in str(raised.value)
+    assert count(factory, TurnRequest) == before  # the failed statement rolled back
+
+    # Valid control: a real user message with the pinned 'user' metadata is accepted.
+    with factory() as db, db.begin():
+        user_message = Message(
+            conversation_id=conversation_id,
+            role="user",
+            content="a question",
+            created_at=NOW,
+            expires_at=NOW + YEAR,
+        )
+        db.add(user_message)
+        db.flush()
+        control_id = user_message.id
+
+    with factory() as db, db.begin():
+        db.execute(
+            sa.insert(TurnRequest).values(
+                id=uuid4(),
+                conversation_id=conversation_id,
+                idempotency_key="role-check-control",
+                request_fingerprint="0" * 64,
+                status=TurnStatus.PENDING.value,
+                user_message_id=control_id,
+                user_message_role="user",
+                created_at=NOW,
+                updated_at=NOW,
+                expires_at=NOW + YEAR,
+            )
+        )
+    assert count(factory, TurnRequest) == before + 1
+
+
+def test_the_schema_refuses_a_wrong_role_message_association(
+    factory, user_id, conversation_id
+):
+    """The pinned metadata is valid ('user'); the referenced row is an assistant message in
+    the same conversation. The composite FK, not a confounding role CHECK, refuses it."""
+    with factory() as db, db.begin():
+        message = Message(
+            conversation_id=conversation_id,
+            role="assistant",
+            content="an answer, not a question",
+            created_at=NOW,
+            expires_at=NOW + YEAR,
+        )
+        db.add(message)
+        db.flush()
+        message_id = message.id
+
+    with pytest.raises(IntegrityError):
+        with factory() as db, db.begin():
+            db.execute(
+                sa.insert(TurnRequest).values(
+                    id=uuid4(),
+                    conversation_id=conversation_id,
+                    idempotency_key="wrong-role",
+                    request_fingerprint="0" * 64,
+                    status=TurnStatus.PENDING.value,
+                    user_message_id=message_id,
+                    user_message_role="user",  # valid CHECK; FK needs role 'user'
+                    created_at=NOW,
+                    updated_at=NOW,
+                    expires_at=NOW + YEAR,
+                )
+            )
+
+
+def test_the_schema_refuses_a_wrong_conversation_message_association(
+    factory, user_id, conversation_id
+):
+    other_conversation = run(
+        factory, lambda db: create_conversation(db, user_id, now=NOW)
+    ).id
+    with factory() as db, db.begin():
+        message = Message(
+            conversation_id=other_conversation,
+            role="user",
+            content="q2",
+            created_at=NOW,
+            expires_at=NOW + YEAR,
+        )
+        db.add(message)
+        db.flush()
+        message_id = message.id
+
+    with pytest.raises(IntegrityError):
+        with factory() as db, db.begin():
+            db.execute(
+                sa.insert(TurnRequest).values(
+                    id=uuid4(),
+                    conversation_id=conversation_id,  # not the message's conversation
+                    idempotency_key="wrong-conversation",
+                    request_fingerprint="0" * 64,
+                    status=TurnStatus.PENDING.value,
+                    user_message_id=message_id,
+                    user_message_role="user",
+                    created_at=NOW,
+                    updated_at=NOW,
+                    expires_at=NOW + YEAR,
+                )
+            )
+
+
+def test_the_schema_refuses_a_duplicate_recipe_slot(factory, user_id, conversation_id):
+    """A history page cannot carry a duplicate recipe slot: (message_id, position) is the
+    primary key. The malformed-page fixture is therefore a decoder fixture for WP-2, not a
+    server state WP-1 can produce."""
+    claim = begin(factory, user_id, conversation_id, text="q1")
+    done = complete(factory, claim)
+    message_id = done.assistant_message.id
+
+    def add_slot():
+        with factory() as db, db.begin():
+            db.add(
+                MessageRecipe(
+                    message_id=message_id,
+                    position=0,
+                    title="r",
+                    ingredients=[],
+                    steps=[],
+                )
+            )
+
+    add_slot()
+    with pytest.raises(IntegrityError):
+        add_slot()

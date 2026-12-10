@@ -10,7 +10,7 @@ import logging
 import re
 from contextlib import contextmanager
 from datetime import timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import sqlalchemy as sa
@@ -658,3 +658,173 @@ async def test_favorites_survive_logout_and_a_new_login(tmp_path):
 
         assert [item["id"] for item in await listed(chat)] == [favorite]
         assert (await chat.client.get(f"/api/favorites/{favorite}")).json()["text"] == RECIPE
+
+
+# --- PP-01-A2-3 WP-1: the exact protocol -------------------------------------------------------
+
+
+def exact_headers(user_id, **extra):
+    return {
+        "X-HH-Identity-Format": "string-v1",
+        "X-Expected-User": str(user_id),
+        **extra,
+    }
+
+
+def exact_mutation(user_id, **extra):
+    return {**exact_headers(user_id), "Origin": ORIGIN, **extra}
+
+
+async def test_exact_guarded_delete_removes_the_captured_favorite(tmp_path):
+    async with chat_app(tmp_path, ScriptedBackend()) as chat:
+        conversation, _, assistant = await answered(chat)
+        favorite = (await keep(chat, conversation, assistant)).json()["id"]
+
+        # The candidate's *legacy mode* (no identity header) rejects the guarded segment
+        # and deletes nothing. This is not the independently identified old artifact; that
+        # separate execution evidence is an outstanding bounded reproduction (IA-02-F04).
+        legacy = await chat.client.delete(
+            f"/api/favorites/s1~{favorite}", headers=post_headers()
+        )
+        assert legacy.status_code == 404 and error_of(legacy)["detail"] == "favorite_not_found"
+        assert [str(row.id) for row in rows(chat)] == [favorite]
+
+        exact = await chat.client.delete(
+            f"/api/favorites/s1~{favorite}", headers=exact_mutation(chat.user_id)
+        )
+        assert exact.status_code == 204
+        assert exact.headers.get("X-HH-Identity-Format-Applied") == "string-v1"
+        assert rows(chat) == []
+
+
+async def test_exact_delete_without_the_guard_is_refused_with_no_side_effect(tmp_path):
+    async with chat_app(tmp_path, ScriptedBackend()) as chat:
+        conversation, _, assistant = await answered(chat)
+        favorite = (await keep(chat, conversation, assistant)).json()["id"]
+
+        response = await chat.client.delete(
+            f"/api/favorites/{favorite}", headers=exact_mutation(chat.user_id)
+        )
+        assert response.status_code == 400
+        assert error_of(response)["detail"] == "identity_guard_required"
+        assert [str(row.id) for row in rows(chat)] == [favorite]
+
+
+async def test_exact_favorite_write_id_is_an_f_string(tmp_path):
+    async with chat_app(tmp_path, ScriptedBackend()) as chat:
+        conversation, _, _ = await answered(chat)
+
+        for bad in (4611686018427387905, 1, True):
+            refused = await chat.client.post(
+                "/api/favorites",
+                json={
+                    "identity_format": "string-v1",
+                    "conversation_id": conversation,
+                    "message_id": bad,
+                },
+                headers=exact_mutation(chat.user_id),
+            )
+            assert refused.status_code == 400, bad
+            assert error_of(refused)["detail"] == "invalid_request", bad
+        assert rows(chat) == []
+
+        # A canonical F string at the ceiling parses; the message simply does not exist.
+        parsed = await chat.client.post(
+            "/api/favorites",
+            json={
+                "identity_format": "string-v1",
+                "conversation_id": conversation,
+                "message_id": "4611686018427387904",
+            },
+            headers=exact_mutation(chat.user_id),
+        )
+        assert parsed.status_code == 404
+        assert error_of(parsed)["detail"] == "message_not_found"
+        assert rows(chat) == []
+
+
+async def test_exact_edit_with_a_nonrepresentable_stored_source_rolls_back(tmp_path):
+    """RA02-02: the exact projection is built inside the mutation transaction. A stored
+    source outside M must refuse before commit, leaving title, notes, content, version and
+    both timestamps untouched; a repeat cannot reveal a hidden first edit."""
+    async with chat_app(tmp_path, ScriptedBackend(RECIPE, RECIPE)) as chat:
+        conversation, _, assistant = await answered(chat)
+        created = await chat.client.post(
+            "/api/favorites",
+            json={"conversation_id": conversation, "message_id": assistant},
+            headers=post_headers(),
+        )
+        favorite = created.json()["id"]
+        with chat.base.factory() as db, db.begin():
+            db.execute(
+                sa.update(FavoriteRecipe)
+                .where(FavoriteRecipe.id == UUID(favorite))
+                .values(source_message_id=-1, version=1)
+            )
+
+        def snapshot():
+            with chat.base.factory() as db:
+                row = db.get(FavoriteRecipe, UUID(favorite))
+                return (
+                    row.title,
+                    row.content,
+                    row.notes,
+                    row.version,
+                    row.source_message_id,
+                    row.created_at,
+                    row.updated_at,
+                )
+
+        before = snapshot()
+        calls = chat.backend.calls
+        for _ in range(2):
+            # A hidden commit would move updated_at to the refused request's own clock;
+            # advancing it makes that visible while the row must stay exactly as it was.
+            chat.clock.advance(minutes=5)
+            response = await chat.client.patch(
+                f"/api/favorites/{favorite}",
+                json={
+                    "identity_format": "string-v1",
+                    "expected_version": 1,
+                    "title": "Changed",
+                },
+                headers=exact_mutation(chat.user_id),
+            )
+            assert response.status_code == 500, response.text
+            assert error_of(response)["detail"] == "internal_error"
+            assert response.headers.get("X-HH-Identity-Format-Applied") == "string-v1"
+            assert snapshot() == before
+            assert chat.backend.calls == calls
+
+        # Legacy positive control on an independent fixture retains the old behavior.
+        fresh_conversation, _, fresh_assistant = await answered(chat, key="k-2")
+        legacy_favorite = (
+            await chat.client.post(
+                "/api/favorites",
+                json={
+                    "conversation_id": fresh_conversation,
+                    "message_id": fresh_assistant,
+                },
+                headers=post_headers(),
+            )
+        ).json()["id"]
+        legacy = await chat.client.patch(
+            f"/api/favorites/{legacy_favorite}",
+            json={"expected_version": 1, "title": "Legacy"},
+            headers=post_headers(),
+        )
+        assert legacy.status_code == 200, legacy.text
+        assert legacy.json()["version"] == 2 and legacy.json()["title"] == "Legacy"
+
+        # A valid exact edit still commits and returns the correct DTO.
+        valid = await chat.client.patch(
+            f"/api/favorites/{legacy_favorite}",
+            json={
+                "identity_format": "string-v1",
+                "expected_version": 2,
+                "title": "Exact",
+            },
+            headers=exact_mutation(chat.user_id),
+        )
+        assert valid.status_code == 200, valid.text
+        assert valid.json()["version"] == 3 and valid.json()["title"] == "Exact"

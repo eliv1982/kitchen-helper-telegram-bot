@@ -112,7 +112,7 @@ from house_helper.persistence import favorites, profile as profile_store
 from house_helper.persistence.authn import AuthenticatedSession
 from house_helper.persistence.models import MAX_FAVORITE_NOTES_LENGTH
 from house_helper.persistence.conversations import ConversationNotFound
-from house_helper.web import measure_targets
+from house_helper.web import identity_protocol, measure_targets
 from house_helper.web.chat_api import (
     _UUID,
     ChatRoute,
@@ -121,6 +121,11 @@ from house_helper.web.chat_api import (
     _timestamp,
     authenticated,
     authenticated_mutation,
+    exact_document,
+    exact_string_id,
+    guarded_resource_id,
+    identity_mutation,
+    identity_read,
 )
 from house_helper.web.database import WebDatabase
 from house_helper.web.dependencies import get_database
@@ -159,11 +164,18 @@ def _favorite_id(raw: str) -> UUID:
     return UUID(raw)
 
 
-def _summary_json(item: favorites.FavoriteSummary) -> dict[str, Any]:
+def _summary_json(item: favorites.FavoriteSummary, *, exact: bool = False) -> dict[str, Any]:
+    if exact:
+        # F02: the stored source is M and the returned version is V; a stored value outside
+        # either frozen domain is the sanitized adapter failure, never an invalid string.
+        identity_protocol.require_projected_identity(item.source_message_id, "M")
+        identity_protocol.require_returned_version(item.version)
     return {
         "id": str(item.id),
         "title": item.title,
-        "message_id": item.source_message_id,
+        # PP-01-A2-3: the stored source message is an M string in exact mode; the write
+        # request named it in F. position stays numeric (-1 text / 0-4 structured).
+        "message_id": str(item.source_message_id) if exact else item.source_message_id,
         "created_at": _timestamp(item.created_at),
         "kind": item.kind,
         "recipe_index": item.source_recipe_index,
@@ -176,13 +188,19 @@ def _ingredient_json(item: Any) -> dict[str, str]:
 
 
 def _detail_json(
-    found: favorites.FavoriteDetail, measures: Optional[dict[str, Any]]
+    found: favorites.FavoriteDetail,
+    measures: Optional[dict[str, Any]],
+    *,
+    exact: bool = False,
 ) -> dict[str, Any]:
+    if exact:
+        identity_protocol.require_projected_identity(found.source_message_id, "M")
+        identity_protocol.require_returned_version(found.version)
     return {
         "id": str(found.id),
         "title": found.title,
         "text": found.text,
-        "message_id": found.source_message_id,
+        "message_id": str(found.source_message_id) if exact else found.source_message_id,
         "created_at": _timestamp(found.created_at),
         "updated_at": _timestamp(found.updated_at),
         "kind": found.kind,
@@ -262,11 +280,17 @@ def _measures_block(
         return None
 
 
-def _kept_answer(document: dict) -> tuple[UUID, int, Optional[int]]:
+# The Favorite edit version interval (OD-04): an edit at 2147483647 would make the
+# successor overflow the stored 1..2147483647 domain, so the edit input stops one lower.
+MAX_FAVORITE_EDIT_VERSION = 2147483646
+
+
+def _kept_answer(document: dict, *, exact: bool = False) -> tuple[UUID, int, Optional[int]]:
     """The conversation, the message and the optional recipe position a request names:
     exactly those fields, and nothing else. A conversation id that is not a UUID is a
     conversation that is not there; a message id that is not a positive whole number (a
-    boolean included) is a request that cannot be understood."""
+    boolean included) is a request that cannot be understood. In exact mode the message is
+    the canonical F string of the write id (Contract §3.8)."""
     if set(document) not in (
         {"conversation_id", "message_id"},
         {"conversation_id", "message_id", "recipe_index"},
@@ -275,7 +299,13 @@ def _kept_answer(document: dict) -> tuple[UUID, int, Optional[int]]:
     conversation, message = document["conversation_id"], document["message_id"]
     if not isinstance(conversation, str):
         raise ApiError("invalid_request", category="UnexpectedFields")
-    if isinstance(message, bool) or not isinstance(message, int) or not 1 <= message <= _MAX_MESSAGE_ID:
+    if exact:
+        message = exact_string_id(message, "F")
+    elif (
+        isinstance(message, bool)
+        or not isinstance(message, int)
+        or not 1 <= message <= _MAX_MESSAGE_ID
+    ):
         raise ApiError("invalid_request", category="UnexpectedFields")
     recipe_index = document.get("recipe_index")
     if "recipe_index" in document and (
@@ -287,10 +317,12 @@ def _kept_answer(document: dict) -> tuple[UUID, int, Optional[int]]:
     return _conversation_id(conversation), message, recipe_index
 
 
-def _edit(document: dict) -> tuple[int, dict[str, Any]]:
+def _edit(document: dict, *, exact: bool = False) -> tuple[int, dict[str, Any]]:
     """The expected version and the fields an edit names. Unknown fields, a missing or
     invalid expected_version and an edit that names no field are refused here; whether the
-    kind has the field is decided against the row (persistence.favorites)."""
+    kind has the field is decided against the row (persistence.favorites). In exact mode
+    the version is a JSON integer in the Favorite edit interval 1..2147483646 (Contract
+    §3.8, OD-04); it is never a string, never defaulted and never falls back."""
     if set(document) - _EDITABLE_FIELDS:
         raise ApiError("invalid_request", category="UnexpectedFields")
     if "expected_version" not in document:
@@ -300,6 +332,7 @@ def _edit(document: dict) -> tuple[int, dict[str, Any]]:
         isinstance(expected_version, bool)
         or not isinstance(expected_version, int)
         or expected_version < 1
+        or (exact and expected_version > MAX_FAVORITE_EDIT_VERSION)
     ):
         raise ApiError("invalid_request", category="UnexpectedFields")
     changes = {
@@ -313,19 +346,28 @@ def _edit(document: dict) -> tuple[int, dict[str, Any]]:
 @router.get("/favorites")
 async def list_favorites(
     current: AuthenticatedSession = Depends(authenticated),
+    identity: identity_protocol.Identity = Depends(identity_read),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
     kept = await database.run(lambda session: favorites.list_favorites(session, current.user_id))
-    return JSONResponse({"favorites": [_summary_json(item) for item in kept]})
+    return JSONResponse(
+        {"favorites": [_summary_json(item, exact=identity.exact) for item in kept]}
+    )
 
 
 @router.post("/favorites")
 async def keep_favorite(
     request: Request,
     current: AuthenticatedSession = Depends(authenticated_mutation),
+    identity: identity_protocol.Identity = Depends(identity_mutation),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
-    conversation_id, message_id, recipe_index = _kept_answer(await _read_json_object(request))
+    document = exact_document(
+        await _read_json_object(request, strict=identity.exact), identity
+    )
+    conversation_id, message_id, recipe_index = _kept_answer(
+        document, exact=identity.exact
+    )
     now = request.app.state.clock()
     try:
         saved = await database.run(
@@ -346,7 +388,7 @@ async def keep_favorite(
         raise ApiError("recipe_not_found") from None
     except favorites.FavoritesFull:
         raise ApiError("favorites_full") from None
-    body = {**_summary_json(saved.favorite), "created": saved.created}
+    body = {**_summary_json(saved.favorite, exact=identity.exact), "created": saved.created}
     return JSONResponse(body, status_code=201 if saved.created else 200)
 
 
@@ -355,11 +397,18 @@ async def edit_favorite(
     favorite_id: str,
     request: Request,
     current: AuthenticatedSession = Depends(authenticated_mutation),
+    identity: identity_protocol.Identity = Depends(identity_mutation),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
     wanted = _favorite_id(favorite_id)
     expected_version, changes = _edit(
-        await _read_json_object(request, limit=MAX_EDIT_BODY)
+        exact_document(
+            await _read_json_object(
+                request, limit=MAX_EDIT_BODY, strict=identity.exact
+            ),
+            identity,
+        ),
+        exact=identity.exact,
     )
     now = request.app.state.clock()
 
@@ -372,15 +421,19 @@ async def edit_favorite(
             changes=changes,
             now=now,
         )
-        return updated, _measures_block(
+        measures = _measures_block(
             session,
             current.user_id,
             updated,
             correlation_id=getattr(request.state, "correlation_id", None),
         )
+        # RA02-02: the complete required exact projection is built before the transaction
+        # commits. A deterministic invalid projection raises inside database.run(), which
+        # rolls the edit back; nothing is caught or compensated after commit.
+        return _detail_json(updated, measures, exact=identity.exact)
 
     try:
-        updated, measures = await database.run(edited)
+        body = await database.run(edited)
     except favorites.FavoriteNotFound:
         raise ApiError("favorite_not_found") from None
     except favorites.FavoriteConflict:
@@ -389,7 +442,7 @@ async def edit_favorite(
         raise ApiError("invalid_request", category="InvalidFavoriteField") from None
     except profile_store.ProfileNotFound:
         raise ApiError("not_authenticated") from None
-    return JSONResponse(_detail_json(updated, measures))
+    return JSONResponse(body)
 
 
 @router.get("/favorites/{favorite_id}")
@@ -397,6 +450,7 @@ async def read_favorite(
     favorite_id: str,
     request: Request,
     current: AuthenticatedSession = Depends(authenticated),
+    identity: identity_protocol.Identity = Depends(identity_read),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
     wanted = _favorite_id(favorite_id)
@@ -418,16 +472,17 @@ async def read_favorite(
         raise ApiError("favorite_not_found") from None
     except profile_store.ProfileNotFound:
         raise ApiError("not_authenticated") from None
-    return JSONResponse(_detail_json(found, measures))
+    return JSONResponse(_detail_json(found, measures, exact=identity.exact))
 
 
 @router.delete("/favorites/{favorite_id}")
 async def remove_favorite(
     favorite_id: str,
     current: AuthenticatedSession = Depends(authenticated_mutation),
+    identity: identity_protocol.Identity = Depends(identity_mutation),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
-    wanted = _favorite_id(favorite_id)
+    wanted = guarded_resource_id(favorite_id, "favorite_not_found", identity)
     try:
         await database.run(
             lambda session: favorites.remove_favorite(session, current.user_id, wanted)

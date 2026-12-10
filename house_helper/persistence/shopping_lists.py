@@ -99,6 +99,10 @@ from house_helper.persistence.models import (
 LISTS_LIMIT = 100
 ITEMS_LIMIT = 200
 
+# The frozen ordinary item-position domain (Contract §2.2, §6.5): a nonnegative JSON
+# integer, PostgreSQL integer maximum. It is not recipe P or a draft ingredient position.
+MAX_ITEM_POSITION = 2147483647
+
 # The bounds of a copied or manually added item (the protocol's own ingredient bounds).
 MAX_NAME_LENGTH = 200
 MAX_AMOUNT_LENGTH = 100
@@ -133,6 +137,16 @@ class ShoppingListsFull(Exception):
 
 class ShoppingListItemsFull(Exception):
     """The list already holds ITEMS_LIMIT items."""
+
+
+class ShoppingItemPositionExhausted(Exception):
+    """The next append position would exceed MAX_ITEM_POSITION.
+
+    No item was written. This can only arise from a stored position at the maximum that
+    the application itself cannot allocate (normal appends stay far below ITEMS_LIMIT).
+    The public catalogue has no domain-specific code for it; the Web layer answers with
+    the existing sanitized internal error rather than redefining a business error.
+    """
 
 
 class IdempotencyKeyReused(Exception):
@@ -706,6 +720,7 @@ def add_item(
     amount: object = None,
     state: object = None,
     now: datetime,
+    max_position: Optional[int] = None,
 ) -> ShoppingItemView:
     """Append a manual item to the user's active list and return it.
 
@@ -713,6 +728,10 @@ def add_item(
     completed, ShoppingListItemsFull at the cap, InvalidShoppingList for a value that
     cannot be stored. The position is max(position) + 1 under the list's lock, so two
     additions cannot claim one place. The first statement is the list's lock.
+
+    `max_position`, when given by the exact Web mode, refuses (before the item is added)
+    an allocated successor above the frozen ordinary item-position domain. The default
+    None preserves the legacy and non-Web behavior unchanged.
     """
     checked_name = _validated_name(name)
     checked_amount = _validated_amount(amount)
@@ -737,6 +756,10 @@ def add_item(
         )
     )
     position = 0 if last is None else last + 1
+    if max_position is not None and position > max_position:
+        # Checked under the list's lock, before any row is added or flushed, so neither
+        # backend can persist or commit an out-of-domain successor (RA02-06).
+        raise ShoppingItemPositionExhausted
 
     item = ShoppingListItem(
         list_id=list_id,
