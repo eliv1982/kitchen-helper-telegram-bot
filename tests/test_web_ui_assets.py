@@ -11,6 +11,7 @@ eval, a remote script), not every way. The behaviour is checked in tests/test_we
 tests/test_web_ui_integration.py and, by hand, in a browser (README).
 """
 
+import hashlib
 import re
 from pathlib import Path
 
@@ -326,6 +327,57 @@ def test_the_icon_is_a_plain_image_with_no_script_or_reference():
 
     assert icon.lstrip().startswith("<svg") and "<script" not in icon and "onload" not in icon
     assert "href" not in icon and "xlink" not in icon and "<image" not in icon and "<foreignObject" not in icon.lower()
+
+
+def _webp_dimensions(name: str) -> tuple[int, int]:
+    data = (STATIC / name).read_bytes()
+    assert data[:4] == b"RIFF" and data[8:12] == b"WEBP", name
+    chunk = data[12:16]
+    if chunk == b"VP8X":
+        return 1 + int.from_bytes(data[24:27], "little"), 1 + int.from_bytes(data[27:30], "little")
+    assert chunk == b"VP8 " and data[23:26] == b"\x9d\x01\x2a", name
+    width = int.from_bytes(data[26:28], "little") & 0x3FFF
+    height = int.from_bytes(data[28:30], "little") & 0x3FFF
+    return width, height
+
+
+def test_the_fedya_artwork_is_same_origin_webp_with_explicit_sizes_and_an_optimized_portrait():
+    assert ui.ASSETS["fedya-full.webp"] == "image/webp"
+    assert ui.ASSETS["fedya-portrait.webp"] == "image/webp"
+    assert _webp_dimensions("fedya-full.webp") == (1024, 1536)
+    assert _webp_dimensions("fedya-portrait.webp") == (160, 160)
+    # The portrait is a small downscaled copy for header and message avatars, not the
+    # 2.6 MB source file; the original full-body WebP ships as it was.
+    assert (STATIC / "fedya-portrait.webp").stat().st_size < 64 * 1024
+    # The approved full-body WebP ships byte for byte (its checksum is the source's).
+    assert hashlib.sha256((STATIC / "fedya-full.webp").read_bytes()).hexdigest() == (
+        "3b08f9a6ea2dbea06fac43c77fbbca67affe4baa9481c21cc6715ebd4700a4de"
+    )
+
+
+def test_the_fedya_presentation_is_responsive_and_adds_no_animation_yet():
+    by_selector: dict[str, list[dict[str, str]]] = {}
+    for selector, declarations in _rules():
+        by_selector.setdefault(selector, []).append(declarations)
+
+    # Header portrait: compact beside the brand; the large-text narrow layout moves the whole
+    # brand group (portrait and name) to its own centred row instead of squeezing the name.
+    assert by_selector[".brand-wrap"][0]["display"] == "flex"
+    assert by_selector[".brand-portrait"][0]["width"] == "2.5rem"
+    assert by_selector['html[data-text-size="large"] .brand-wrap'][0]["order"] == "3"
+    assert by_selector['html[data-text-size="large"] .brand-wrap'][0]["flex"] == "1 1 100%"
+    # New conversation: beside the greeting on wide screens, compact above it on narrow ones.
+    assert by_selector[".empty-welcome"][0]["display"] == "flex"
+    assert by_selector[".welcome-art"][0]["width"] == "11rem"
+    assert by_selector[".empty-welcome"][-1]["flex-direction"] == "column"
+    assert by_selector[".welcome-art"][-1]["width"] == "6.5rem"
+    # Assistant messages: a small portrait and label row.
+    assert by_selector[".msg-head"][0]["display"] == "flex"
+    assert by_selector[".msg-avatar"][0]["width"] == "1.75rem"
+    # The artwork's hooks stay ready for a later animation; nothing animates it now.
+    for selector in (".brand-portrait", ".welcome-art img", ".msg-avatar", ".msg-head"):
+        for declarations in by_selector[selector]:
+            assert "animation" not in declarations and "transition" not in declarations, selector
 
 
 # --- the layout: what keeps the page from scrolling, and where the parts of the side column stay ------------------------

@@ -38,6 +38,265 @@ function useNoLoginShell(html) {
 }
 
 const URL_A = `/api/conversations/${CONV_A}/messages`;
+// The only image files the page's own script may ever point at (HH-VIS-02: Fedya's artwork,
+// same origin, decorative). Each one is only allowed in its own wrapper, with its own count.
+const FEDYA_PORTRAIT = "/static/fedya-portrait.webp";
+const FEDYA_FULL = "/static/fedya-full.webp";
+const FEDYA_IMAGES = [FEDYA_PORTRAIT, FEDYA_FULL];
+const IMAGE_ONLY_ATTRIBUTES = new Set(["alt", "decoding", "height", "loading", "src", "width"]);
+const IMAGE_ATTRIBUTES = new Set(["aria-hidden", ...IMAGE_ONLY_ATTRIBUTES]);
+const NON_IMAGE_ATTRIBUTES = new Set([
+  "aria-busy", "aria-current", "aria-describedby", "aria-disabled", "aria-hidden", "aria-invalid",
+  "aria-expanded", "aria-label", "aria-live", "aria-pressed", "autocapitalize", "autocomplete",
+  "autocorrect", "data-conversation", "data-drawer", "data-focus", "data-id", "datetime", "for",
+  "id", "name", "novalidate", "role", "spellcheck", "tabindex", "type", "value",
+]);
+
+function assert_decorative_image(image, { classes, src, width, height }) {
+  assert.equal(image.localName, "img");
+  assert.deepEqual(
+    image.className.split(/\s+/).filter(Boolean).sort(),
+    classes.slice().sort(),
+    "unexpected decorative image classes: " + image.className
+  );
+  assert.equal(image.getAttribute("src"), src);
+  assert.equal(image.getAttribute("alt"), "");
+  assert.equal(image.getAttribute("aria-hidden"), "true");
+  assert.equal(image.getAttribute("width"), width);
+  assert.equal(image.getAttribute("height"), height);
+  assert.equal(image.getAttribute("decoding"), "async");
+  assert.equal(image.getAttribute("loading"), null);
+  assert.equal(image.getAttribute("tabindex"), null);
+  assert.equal(image.getAttribute("role"), null);
+  assert.deepEqual(
+    [...image.attrs.keys()].sort(),
+    ["alt", "aria-hidden", "class", "decoding", "height", "src", "width"],
+    "unexpected decorative image attributes"
+  );
+}
+
+function assert_photo_image(image, { src }) {
+  assert.equal(image.localName, "img");
+  assert.deepEqual(image.className.split(/\s+/).filter(Boolean), ["msg-photo"]);
+  assert.equal(image.getAttribute("src"), src);
+  assert.ok(Logic.PHOTO_URL.test(image.getAttribute("src")), "attachment address is not this site's own route: " + src);
+  assert.equal(image.getAttribute("alt"), "Фото к сообщению");
+  assert.equal(image.getAttribute("loading"), "lazy");
+  assert.equal(image.getAttribute("aria-hidden"), null);
+  assert.equal(image.getAttribute("width"), null);
+  assert.equal(image.getAttribute("height"), null);
+  assert.equal(image.getAttribute("decoding"), null);
+  assert.equal(image.getAttribute("tabindex"), null);
+  assert.equal(image.getAttribute("role"), null);
+  assert.deepEqual([...image.attrs.keys()].sort(), ["alt", "class", "loading", "src"], "unexpected attachment image attributes");
+}
+
+function elementChildren(node) {
+  return node.childNodes.filter((child) => child.nodeType === 1);
+}
+
+function hasClass(node, name) {
+  return String(node.className || "").split(/\s+/).includes(name);
+}
+
+function isInside(node, ancestor) {
+  for (let current = node && node.parentNode; current; current = current.parentNode) {
+    if (current === ancestor) return true;
+  }
+  return false;
+}
+
+function applicationAnchors(page) {
+  const root = page.doc.root;
+  const app = page.el("screen-app");
+  assert.ok(isInside(app, root), "the application screen is in the document");
+  const headers = elementChildren(app).filter((node) => node.localName === "header" && hasClass(node, "topbar"));
+  assert.equal(headers.length, 1, "the application has exactly one topbar header");
+  const chat = page.el("chat");
+  assert.ok(isInside(chat, app), "the chat pane belongs to the application");
+  const messages = page.el("messages");
+  assert.ok(isInside(messages, chat), "the conversation message pane belongs to the chat pane");
+  assert.equal(messages.localName, "div", "the conversation message pane is an element");
+  assert.ok(hasClass(messages, "messages"), "the conversation message pane is .messages");
+  assert.equal(messages.getAttribute("role"), "log", "the conversation message pane has the log role");
+  return { root, app, header: headers[0], messages };
+}
+
+function assert_only_expected_images(page, { photos = [], welcome } = {}) {
+  assert.equal(typeof welcome, "boolean", "the call must state whether an empty welcome is expected");
+  const { root, header, messages } = applicationAnchors(page);
+  const allowed = new Set();
+
+  // The header portrait and its wrapper, anchored to the application's own header.
+  const headerWraps = elementChildren(header).filter((node) => hasClass(node, "brand-wrap"));
+  assert.equal(headerWraps.length, 1, "exactly one header portrait wrapper inside the application header");
+  const brandWrap = headerWraps[0];
+  const allBrandWraps = root.byClass("brand-wrap");
+  assert.equal(allBrandWraps.length, 1, "the brand wrapper exists only in the application header");
+  assert.equal(allBrandWraps[0], brandWrap, "the brand wrapper is the application header's own wrapper");
+  const brandImages = elementChildren(brandWrap).filter((node) => node.localName === "img");
+  assert.equal(brandImages.length, 1, "exactly one header portrait in the application header");
+  assert.equal(brandImages[0].parentNode, brandWrap, "header portrait is inside the application header's .brand-wrap");
+  assert.equal(brandWrap.byTag("img").length, 1, "no other image is nested in the header portrait wrapper");
+  assert_decorative_image(brandImages[0], { classes: ["brand-portrait", "fedya-portrait"], src: FEDYA_PORTRAIT, width: "160", height: "160" });
+  allowed.add(brandImages[0]);
+
+  // The welcome illustration and its wrapper, anchored to the conversation message pane.
+  // Presence or absence is stated by the scenario, never inferred from finding a wrapper.
+  const allWelcomes = root.byClass("empty-welcome");
+  const paneWelcomes = elementChildren(messages).filter((node) => hasClass(node, "empty-welcome"));
+  for (const node of allWelcomes) {
+    assert.ok(paneWelcomes.includes(node), "empty welcome wrapper outside the conversation message pane");
+  }
+  assert.equal(
+    paneWelcomes.length,
+    welcome ? 1 : 0,
+    "welcome presence in the conversation message pane does not match the scenario state"
+  );
+  assert.equal(allWelcomes.length, welcome ? 1 : 0, "welcome wrapper count does not match the scenario state");
+  const allWelcomeArts = root.byClass("welcome-art");
+  if (welcome) {
+    const welcomeEl = paneWelcomes[0];
+    assert.equal(welcomeEl.parentNode, messages, "the welcome is a direct child of the conversation message pane");
+    const directArts = elementChildren(welcomeEl).filter((node) => hasClass(node, "welcome-art"));
+    assert.equal(directArts.length, 1, "exactly one welcome illustration wrapper in the welcome");
+    assert.equal(welcomeEl.byClass("welcome-art").length, 1, "exactly one welcome illustration wrapper in the welcome");
+    assert.equal(
+      allWelcomeArts.length,
+      1,
+      "the welcome illustration wrapper exists only in the welcome in the conversation message pane"
+    );
+    assert.equal(allWelcomeArts[0], directArts[0], "the welcome illustration wrapper is the welcome's own wrapper");
+    const art = directArts[0];
+    assert.equal(art.getAttribute("aria-hidden"), "true");
+    assert.equal(art.parentNode, welcomeEl, "welcome illustration is inside the welcome");
+    const artImages = elementChildren(art).filter((node) => node.localName === "img");
+    assert.equal(artImages.length, 1, "exactly one welcome illustration");
+    assert.equal(art.byTag("img").length, 1, "no other image is nested in the welcome illustration wrapper");
+    assert_decorative_image(artImages[0], { classes: ["fedya-full"], src: FEDYA_FULL, width: "1024", height: "1536" });
+    allowed.add(artImages[0]);
+  } else {
+    assert.equal(allWelcomeArts.length, 0, "no welcome illustration wrapper without an expected welcome");
+  }
+  const fullImages = root.byTag("img").filter((image) => image.getAttribute("src") === FEDYA_FULL);
+  assert.equal(fullImages.length, welcome ? 1 : 0, "the full-body illustration appears only in an expected welcome");
+
+  // The assistant identity rows, anchored to actual assistant messages in the message pane.
+  const paneArticles = elementChildren(messages).filter((node) => node.localName === "article");
+  const paneAssistants = paneArticles.filter((node) => hasClass(node, "msg-assistant"));
+  const allAssistants = root.byClass("msg-assistant");
+  for (const article of allAssistants) {
+    assert.ok(paneAssistants.includes(article), "assistant message outside the conversation message pane");
+  }
+  assert.equal(allAssistants.length, paneAssistants.length, "assistant messages exist only in the conversation message pane");
+  const allHeads = root.byClass("msg-head");
+  for (const head of allHeads) {
+    assert.ok(isInside(head, messages), "assistant identity row outside the conversation message pane");
+  }
+  for (const article of paneAssistants) {
+    const directHeads = elementChildren(article).filter((node) => hasClass(node, "msg-head"));
+    assert.equal(directHeads.length, 1, "exactly one Fedya identity row per assistant message");
+    assert.equal(article.byClass("msg-head").length, 1, "exactly one Fedya identity row per assistant message");
+    const head = directHeads[0];
+    assert.equal(head.getAttribute("aria-hidden"), "true");
+    assert.equal(head.parentNode, article, "Fedya identity row is directly inside its assistant message");
+    assert.deepEqual(head.byClass("msg-author").map((node) => node.textContent), ["Федя"]);
+    const headImages = elementChildren(head).filter((node) => node.localName === "img");
+    assert.equal(headImages.length, 1, "exactly one Fedya avatar per assistant message");
+    assert.equal(head.byTag("img").length, 1, "no other image is nested in the assistant identity row");
+    assert_decorative_image(headImages[0], { classes: ["msg-avatar", "fedya-portrait"], src: FEDYA_PORTRAIT, width: "160", height: "160" });
+    allowed.add(headImages[0]);
+  }
+  for (const head of allHeads) {
+    const article = head.closest("article");
+    assert.ok(
+      article && paneAssistants.includes(article),
+      "Fedya identity row only on assistant messages in the conversation message pane"
+    );
+  }
+  const portraitImages = root.byTag("img").filter((image) => image.getAttribute("src") === FEDYA_PORTRAIT);
+  assert.equal(
+    portraitImages.length,
+    1 + paneAssistants.length,
+    "the compact portrait appears only in the application header and assistant identity rows"
+  );
+  const paneUsers = paneArticles.filter((node) => hasClass(node, "msg-user"));
+  const panePending = paneArticles.filter((node) => hasClass(node, "msg-pending"));
+  for (const article of [...paneUsers, ...panePending]) {
+    assert.equal(article.byClass("msg-head").length, 0, "no Fedya identity row on user or pending messages");
+  }
+  for (const article of panePending) {
+    assert.equal(article.byTag("img").length, 0, "no image on a pending placeholder");
+  }
+
+  // Attachments keep their own count, placement and security checks, and live in the message pane.
+  const panePhotos = messages.byClass("msg-photo");
+  const allPhotos = root.byClass("msg-photo");
+  for (const image of allPhotos) {
+    assert.ok(isInside(image, messages), "attachment image outside the conversation message pane");
+  }
+  assert.equal(allPhotos.length, panePhotos.length, "attachment images exist only in the conversation message pane");
+  assert.equal(panePhotos.length, photos.length, "unexpected attachment image count");
+  const matchedPhotos = new Set();
+  for (const spec of photos) {
+    const matches = panePhotos.filter((image) => image.getAttribute("src") === spec.src);
+    assert.equal(matches.length, 1, "exactly one attachment image for " + spec.src);
+    const image = matches[0];
+    assert_photo_image(image, spec);
+    assert.ok(!matchedPhotos.has(image), "an attachment image matches more than one expectation");
+    matchedPhotos.add(image);
+    const article = image.closest("article");
+    assert.ok(article && paneArticles.includes(article), "an attachment image is inside a message in the conversation message pane");
+    assert.equal(image.parentNode, article, "an attachment image belongs directly to its message");
+    assert.ok(article.textContent.includes(spec.inArticleContaining), "an attachment image is in the wrong message");
+    assert.equal(
+      article.byClass("msg-photo").length,
+      1,
+      "only the expected attachment image is in that message"
+    );
+    allowed.add(image);
+  }
+  for (const image of panePhotos) {
+    assert.ok(matchedPhotos.has(image), "unexpected attachment image: " + image.getAttribute("src"));
+  }
+
+  for (const image of root.byTag("img")) {
+    assert.ok(allowed.has(image), "image outside its expected wrapper: " + image.getAttribute("src"));
+  }
+  assert.equal(root.byTag("svg").length, 0);
+}
+
+function assert_only_decorative_images(page, options) {
+  assert_only_expected_images(page, options);
+}
+
+function assert_script_wrote_only_fedya_sources(page, allowed = []) {
+  const sources = new Set([...FEDYA_IMAGES, ...allowed]);
+  for (const [tag, name, value] of page.doc.attributeLog) {
+    if (IMAGE_ONLY_ATTRIBUTES.has(name)) {
+      assert.equal(tag, "img", `image-only attribute on non-image: ${tag}[${name}]=${value}`);
+    }
+    if (tag !== "img") continue;
+    assert.ok(IMAGE_ATTRIBUTES.has(name), `unexpected attribute on an image: img[${name}]=${value}`);
+    if (name === "src") {
+      assert.ok(sources.has(value), "unexpected src: " + value);
+      if (allowed.includes(value) && !FEDYA_IMAGES.includes(value)) {
+        assert.ok(Logic.PHOTO_URL.test(value), "attachment source is not this site's own route: " + value);
+      }
+    } else if (name === "alt") {
+      assert.ok(value === "" || value === "Фото к сообщению", "img[alt]=" + value);
+    } else if (name === "aria-hidden") {
+      assert.equal(value, "true", "img[aria-hidden]=" + value);
+    } else if (name === "decoding") {
+      assert.equal(value, "async", "img[decoding]=" + value);
+    } else if (name === "width" || name === "height") {
+      assert.match(value, /^\d+$/, `img[${name}]=${value}`);
+    } else if (name === "loading") {
+      assert.equal(value, "lazy", "img[loading]=" + value);
+    }
+  }
+}
+
 const HOSTILE = [
   '<img src=x onerror=alert(1)>',
   '<script>alert(2)</script>',
@@ -58,9 +317,37 @@ function deferred() {
   return { promise, resolve };
 }
 
+// A scroll box that behaves like a browser's: its content height follows what has been drawn,
+// its visible height is fixed, and scrollTop stays within [0, scrollHeight - clientHeight].
+function realisticScroll(doc, { viewport = 300 } = {}) {
+  const box = doc.getElementById("messages");
+  const contentHeight = () => {
+    if (box.byClass("empty-welcome").length) return viewport + 600;
+    const articles = box.byTag("article").length;
+    return articles ? viewport + articles * 200 : viewport;
+  };
+  let top = 0;
+  Object.defineProperty(box, "scrollHeight", { configurable: true, get: contentHeight });
+  box.clientHeight = viewport;
+  Object.defineProperty(box, "scrollTop", {
+    configurable: true,
+    get: () => {
+      const max = Math.max(0, contentHeight() - viewport);
+      if (top > max) top = max;
+      return top;
+    },
+    set: (value) => {
+      const max = Math.max(0, contentHeight() - viewport);
+      const next = Number(value) || 0;
+      top = Math.max(0, Math.min(next, max));
+    },
+  });
+  return box;
+}
+
 async function open(
   configure = (env) => env.signedIn([]),
-  { narrow = false, shell = shellHtml, structured = false, confirm = undefined } = {}
+  { narrow = false, shell = shellHtml, structured = false, confirm = undefined, prepare = undefined } = {}
 ) {
   const env = H.makeEnv({ structuredRecipes: structured });
   configure(env);
@@ -70,6 +357,7 @@ async function open(
     // only difference, and it is read by app.js as the page starts.
     doc.body.attrs.set("data-structured-recipes", "1");
   }
+  if (prepare) prepare(doc);
   const change = [];
   const windowListeners = {};
   // The page reads the time as Date.now(); here it is the scenario's clock, not the day the test runs on, so
@@ -243,6 +531,45 @@ scenario("the_signed_in_page_is_called_house_helper_and_the_gate_screens_stay_ou
   assert.deepEqual(page.el("screen-app").byClass("brand").map((node) => node.textContent), ["House Helper"]);
   assert.ok(page.root().includes("House Helper") && !page.root().includes("Кухонный помощник") && !page.root().includes("Kitchen Helper"));
   assert.ok(page.articleTexts().some((text) => text.includes("Старый вопрос")), "the conversation is drawn as before");
+
+  // HH-VIS-02: the header shows Fedya's compact portrait beside the brand, decoratively.
+  const brandWrap = page.el("screen-app").byClass("brand-wrap");
+  assert.equal(brandWrap.length, 1);
+  const headerPortrait = brandWrap[0].byTag("img");
+  assert.equal(headerPortrait.length, 1);
+  assert.equal(headerPortrait[0].getAttribute("src"), "/static/fedya-portrait.webp");
+  assert.equal(headerPortrait[0].getAttribute("alt"), "");
+  assert.equal(headerPortrait[0].getAttribute("aria-hidden"), "true");
+  assert.equal(headerPortrait[0].getAttribute("width"), "160");
+  assert.equal(headerPortrait[0].getAttribute("height"), "160");
+  assert.equal(headerPortrait[0].getAttribute("tabindex"), null);
+  assert.equal(page.el("drawer-toggle").hidden, false);
+  assert.equal(page.el("logout").hidden, false);
+});
+
+scenario("assistant_messages_show_fedya_avatar_and_label_and_user_messages_do_not", async () => {
+  const page = await open(oneConversation());
+
+  const [mine, theirs] = page.articles();
+  assert.equal(mine.byClass("msg-head").length, 0);
+  assert.equal(mine.byTag("img").length, 0);
+  assert.equal(mine.textContent.includes("Федя"), false);
+
+  assert.equal(theirs.byClass("msg-head").length, 1);
+  const head = theirs.byClass("msg-head")[0];
+  assert.equal(head.getAttribute("aria-hidden"), "true");
+  const avatar = head.byTag("img");
+  assert.equal(avatar.length, 1);
+  assert.equal(avatar[0].getAttribute("src"), "/static/fedya-portrait.webp");
+  assert.equal(avatar[0].getAttribute("alt"), "");
+  assert.equal(avatar[0].getAttribute("aria-hidden"), "true");
+  assert.equal(avatar[0].getAttribute("width"), "160");
+  assert.equal(avatar[0].getAttribute("height"), "160");
+  assert.equal(avatar[0].getAttribute("tabindex"), null);
+  assert.deepEqual(head.byClass("msg-author").map((node) => node.textContent), ["Федя"]);
+  // The accessibility attribution is unchanged: the hidden label still names the speaker.
+  assert.equal(mine.byClass("visually-hidden")[0].textContent, "Вы:");
+  assert.equal(theirs.byClass("visually-hidden")[0].textContent, "Федя, помощник:");
 });
 
 scenario("the_application_lists_conversations_and_shows_the_latest_with_who_said_what", async () => {
@@ -280,7 +607,9 @@ scenario("hostile_text_is_only_ever_shown_as_text", async () => {
     ]),
   }));
 
-  const allowed = new Set(["ARTICLE", "P", "DIV", "TIME", "SPAN", "BUTTON"]);
+  // IMG is allowed only as Fedya's approved static artwork in its own wrappers; the checks
+  // below reject any image in unrelated content even when its URL matches approved artwork.
+  const allowed = new Set(["ARTICLE", "P", "DIV", "TIME", "SPAN", "BUTTON", "IMG"]);
   for (const element of page.messages().elements()) {
     assert.ok(allowed.has(element.tagName), "an element from text: " + element.tagName);
   }
@@ -295,12 +624,15 @@ scenario("hostile_text_is_only_ever_shown_as_text", async () => {
   assert.ok(page.el("conversation-list").textContent.includes(hostileTitle));
   assert.ok(page.el("chat-title").textContent === hostileTitle);
 
-  // Nothing the script set on any element names a handler or a style or points anywhere.
+  // Nothing the script set on any element names a handler or a style or points anywhere
+  // except the approved same-origin Fedya artwork in its expected wrappers (decorative
+  // images only, with image attributes scoped to image elements).
   for (const [tag, name, value] of page.doc.attributeLog) {
-    assert.ok(!/^on/i.test(name) && name !== "style" && name !== "href" && name !== "src" && name !== "srcdoc", `${tag}[${name}]`);
+    assert.ok(!/^on/i.test(name) && name !== "style" && name !== "href" && name !== "srcdoc", `${tag}[${name}]`);
     assert.ok(!/alert\(|<|javascript:/i.test(value), `${tag}[${name}]=${value}`);
   }
-  assert.equal(page.doc.root.byTag("img").length + page.doc.root.byTag("svg").length, 0);
+  assert_script_wrote_only_fedya_sources(page);
+  assert_only_decorative_images(page, { welcome: false });
   assert.equal(page.doc.root.byTag("script").length, 2, "only the two the server wrote");
 });
 
@@ -397,6 +729,9 @@ scenario("a_message_typed_and_sent_is_one_request_a_pending_bubble_and_then_the_
   assert.equal(pending.length, 1);
   assert.ok(pending[0].textContent.includes("Что из яиц?") && /Отправляем|готовит/.test(pending[0].textContent));
   assert.equal(pending[0].byClass("spinner").length, 1);
+  // A pending placeholder is never given an avatar or an identity row.
+  assert.equal(pending[0].byTag("img").length, 0);
+  assert.equal(pending[0].byClass("msg-head").length, 0);
   // The time here is the one thing that is about the clock: the page reads the scenario's, not the day of the run.
   // Conversation navigation is Moscow time (UTC+3), so 12:00 UTC is drawn as 15:00.
   assert.deepEqual([pending[0].byTag("time")[0].textContent, pending[0].byTag("time")[0].getAttribute("datetime")], ["15:00", "2026-10-18T12:00:00.000Z"]);
@@ -687,14 +1022,30 @@ scenario("a_new_conversation_is_a_draft_with_the_box_focused_and_nothing_is_crea
 
   // FIX-01: the empty conversation shows the canonical greeting -- the same sentences as
   // the login card and Telegram -- as presentation, not as a message.
+  const welcome = page.messages().byClass("empty")[0];
   assert.deepEqual(
-    page.messages().byClass("empty")[0].byTag("p").map((p) => p.textContent),
+    welcome.byTag("p").map((p) => p.textContent),
     [
       "Привет! Я Федя — твой домашний помощник.",
       "Помогу придумать, что приготовить, подобрать рецепт, заменить ингредиенты, пересчитать порции и составить список покупок по рецепту.",
       "Расскажи, что тебе нужно, — разберемся вместе.",
     ]
   );
+  // HH-VIS-02: the full-body illustration is decorative and sits in its own wrapper beside
+  // the greeting; the greeting text and the suggestions are untouched.
+  const art = welcome.byClass("welcome-art");
+  assert.equal(art.length, 1);
+  assert.equal(art[0].getAttribute("aria-hidden"), "true");
+  const illustration = art[0].byTag("img");
+  assert.equal(illustration.length, 1);
+  assert.equal(illustration[0].getAttribute("src"), "/static/fedya-full.webp");
+  assert.equal(illustration[0].getAttribute("alt"), "");
+  assert.equal(illustration[0].getAttribute("aria-hidden"), "true");
+  assert.equal(illustration[0].getAttribute("width"), "1024");
+  assert.equal(illustration[0].getAttribute("height"), "1536");
+  assert.equal(illustration[0].getAttribute("tabindex"), null);
+  assert.equal(welcome.byClass("welcome-greeting")[0].byTag("p").length, 3);
+  assert.equal(welcome.byClass("welcome-greeting")[0].byClass("chip").length, 3);
   assert.equal(page.messages().byClass("chip")[0].textContent, "Что приготовить на ужин?");
   assert.equal(page.messages().byClass("chip")[1].textContent, "Как приготовить борщ?");
   assert.equal(page.messages().byClass("chip")[2].textContent, "Чем заменить сметану в рецепте?");
@@ -702,6 +1053,120 @@ scenario("a_new_conversation_is_a_draft_with_the_box_focused_and_nothing_is_crea
   page.messages().byClass("chip")[1].click(); // a suggestion fills the box and sends nothing
   assert.equal(page.el("composer-input").value, "Как приготовить борщ?");
   assert.equal(page.env.net.requests("POST", /.*/).length, 0);
+});
+
+// ============================================================================================
+// Where the empty welcome opens
+// ============================================================================================
+
+scenario("empty_welcome_first_sign_in_with_no_conversations_starts_at_the_top", async () => {
+  let box;
+  const page = await open((env) => env.signedIn([]), {
+    prepare(doc) {
+      box = realisticScroll(doc);
+    },
+  });
+
+  assert.equal(page.messages(), box);
+  assert.equal(page.messages().byClass("empty-welcome").length, 1);
+  assert.equal(page.messages().byClass("welcome-greeting").length, 1);
+  assert.equal(box.scrollTop, 0, "the first welcome opens at its top");
+});
+
+scenario("empty_welcome_after_loading_a_saved_empty_conversation_starts_at_the_top", async () => {
+  const gate = deferred();
+  let box;
+  const page = await open(
+    (env) => {
+      env.signedIn([conversation(CONV_A, 0)], {});
+      env.net.route("GET", new RegExp(URL_A + "(\\?|$)"), async () => {
+        await gate.promise;
+        return historyBody(CONV_A, []);
+      });
+    },
+    {
+      prepare(doc) {
+        box = realisticScroll(doc);
+      },
+    }
+  );
+
+  assert.equal(page.messages().byClass("loading").length, 1, "the saved empty conversation is still loading");
+  assert.equal(page.messages().byClass("empty-welcome").length, 0);
+  gate.resolve();
+  await page.settle();
+
+  assert.equal(page.messages().byClass("empty-welcome").length, 1);
+  assert.equal(box.scrollTop, 0, "the welcome opens at its top once the saved history is ready");
+});
+
+scenario("empty_welcome_opening_a_draft_from_history_starts_at_the_top", async () => {
+  let box;
+  const page = await open(oneConversation(), {
+    prepare(doc) {
+      box = realisticScroll(doc);
+    },
+  });
+
+  assert.equal(page.articles().length, 2);
+  assert.equal(box.scrollTop, box.scrollHeight - box.clientHeight, "the saved conversation opens at its newest message");
+  page.el("new-conversation").click();
+  await page.settle();
+
+  assert.equal(page.messages().byClass("empty-welcome").length, 1);
+  assert.equal(box.scrollTop, 0, "the draft's welcome opens at the top");
+});
+
+scenario("empty_welcome_subsequent_renders_keep_the_readers_scroll_position", async () => {
+  let box;
+  const page = await open((env) => env.signedIn([conversation(CONV_A, 0)], {}), {
+    prepare(doc) {
+      box = realisticScroll(doc);
+    },
+  });
+
+  assert.equal(page.messages().byClass("empty-welcome").length, 1);
+  assert.equal(box.scrollTop, 0);
+  box.scrollTop = 180;
+  box.fire("scroll");
+  assert.equal(box.scrollTop, 180, "the reader has scrolled down to the suggestions");
+
+  // Opening the same conversation reloads its history and draws the welcome again.
+  page.el("conversation-list").byTag("button")[0].click();
+  await page.settle();
+
+  assert.equal(page.messages().byClass("empty-welcome").length, 1);
+  assert.equal(box.scrollTop, 180, "a later render does not pull the reader back to the top");
+});
+
+scenario("nonempty_threads_still_open_at_the_end_and_scroll_to_a_new_pending_message", async () => {
+  let box;
+  const page = await open(oneConversation(), {
+    prepare(doc) {
+      box = realisticScroll(doc);
+    },
+  });
+
+  assert.equal(page.articles().length, 2);
+  assert.equal(box.scrollTop, box.scrollHeight - box.clientHeight, "the saved conversation opens at its newest message");
+  box.scrollTop = 100;
+  box.fire("scroll");
+  const gate = deferred();
+  page.env.net.route("POST", URL_A, async () => {
+    await gate.promise;
+    return turnBody(CONV_A, 3, "Что из яиц?", 4, "Омлет.");
+  });
+  page.type("Что из яиц?");
+  page.el("send").click();
+  await page.settle();
+
+  assert.equal(page.messages().byClass("msg-pending").length, 1);
+  assert.equal(box.scrollTop, box.scrollHeight - box.clientHeight, "a new pending message scrolls the thread to its end");
+  gate.resolve();
+  await page.settle();
+
+  assert.equal(page.messages().byClass("msg-pending").length, 0);
+  assert.equal(box.scrollTop, box.scrollHeight - box.clientHeight, "the reply keeps the thread at its end");
 });
 
 // The menu of the open conversation, and the one action it offers today.
@@ -2083,9 +2548,18 @@ scenario("the_script_never_sets_a_handler_a_style_a_link_or_an_address_on_anythi
   assert.ok(page.doc.attributeLog.length > 20, "the log saw the script's work");
   const names = new Set(page.doc.attributeLog.map(([, name]) => name));
   for (const name of names) {
-    assert.ok(!/^on/i.test(name) && !["style", "href", "src", "srcdoc", "action", "formaction", "target"].includes(name), name);
+    assert.ok(!/^on/i.test(name) && !["style", "href", "srcdoc", "action", "formaction", "target"].includes(name), name);
   }
-  assert.deepEqual([...names].sort().filter((n) => !["aria-busy", "aria-current", "aria-describedby", "aria-disabled", "aria-hidden", "aria-invalid", "aria-expanded", "aria-label", "aria-live", "aria-pressed", "autocapitalize", "autocomplete", "autocorrect", "data-conversation", "data-drawer", "data-focus", "data-id", "datetime", "for", "id", "name", "novalidate", "role", "spellcheck", "tabindex", "type", "value"].includes(n)), []);
+  for (const [tag, name, value] of page.doc.attributeLog) {
+    if (tag === "img") {
+      assert.ok(IMAGE_ATTRIBUTES.has(name), `unexpected image attribute: img[${name}]=${value}`);
+    } else {
+      assert.ok(!IMAGE_ONLY_ATTRIBUTES.has(name), `image-only attribute on non-image: ${tag}[${name}]=${value}`);
+      assert.ok(NON_IMAGE_ATTRIBUTES.has(name), `unexpected attribute: ${tag}[${name}]=${value}`);
+    }
+  }
+  assert_script_wrote_only_fedya_sources(page);
+  assert_only_expected_images(page, { welcome: true });
   assert.deepEqual(page.doc.root.byTag("script").length, 2);
 });
 
@@ -2648,7 +3122,9 @@ scenario("telegram_panel_a_name_is_text_and_never_markup", async () => {
   const page = await open(withTelegram([["GET /api/telegram", tgStatus(true, HOSTILE)]]));
 
   assert.equal(page.el("telegram-text").textContent, `Подключен: ${HOSTILE}`);
-  assert.equal(page.doc.root.byTag("img").length, 0);
+  assert.equal(page.el("telegram-text").byTag("img").length, 0);
+  assert_only_decorative_images(page, { welcome: false });
+  assert_script_wrote_only_fedya_sources(page);
   assert.equal(page.doc.root.byTag("script").length, 2);
   assert.deepEqual(page.doc.attributeLog.filter(([, name]) => name === "href"), []);
 });
@@ -2718,15 +3194,36 @@ scenario("a_photo_is_drawn_from_this_sites_own_route_and_only_that", async () =>
     message(5, "user", "Подмена", { attachments: photo("https://evil.example/x.png") }),
   ]));
 
-  const images = page.messages().byTag("img");
+  const images = page.messages().byClass("msg-photo");
   assert.equal(images.length, 1, "only the address of the server's own route is drawn");
   assert.equal(images[0].getAttribute("src"), DOM_PHOTO);
   assert.equal(images[0].getAttribute("alt"), "Фото к сообщению");
+  assert.equal(images[0].getAttribute("loading"), "lazy");
+  assert.ok(Logic.PHOTO_URL.test(images[0].getAttribute("src")), "the attachment uses this site's own route");
   assert.ok(page.articleTexts().some((t) => t.includes("Подмена")), "the text of the other message is there");
 
-  // The only src this script ever writes is that address, on an image; no other address, on nothing else.
+  // Attachment placement and counts are checked independently of the decorative artwork.
+  const attached = page.articles().filter((article) => article.byClass("msg-photo").length > 0);
+  assert.equal(attached.length, 1, "the attachment belongs to exactly one message");
+  assert.equal(attached[0].byClass("msg-photo").length, 1, "one attachment image in that message");
+  assert.ok(attached[0].textContent.includes("Смотрите"), "the attachment is in the message that carried it");
+  assert.equal(images[0].parentNode, attached[0], "the photo is drawn inside its own message");
+  const substituted = page.articles().find((article) => article.textContent.includes("Подмена"));
+  assert.ok(substituted, "the message with the foreign address is drawn as text");
+  assert.equal(substituted.byTag("img").length, 0, "a foreign attachment address is not drawn");
+  assert.ok(!page.messages().elements().some((element) => (element.getAttribute("src") || "").includes("evil.example")));
+
+  // The only src this script ever writes is that address (on a photo) or the approved static
+  // Fedya artwork in its expected wrappers; no other address, on nothing else.
   const sources = page.doc.attributeLog.filter(([, name]) => name === "src");
-  assert.deepEqual(sources, [["img", "src", DOM_PHOTO]]);
+  assert.deepEqual(sources.filter(([, , value]) => !FEDYA_IMAGES.includes(value)), [["img", "src", DOM_PHOTO]]);
+  assert.equal(
+    page.doc.attributeLog.filter(([, name, value]) => name === "src" && value === DOM_PHOTO).length,
+    1,
+    "the attachment address is set once, on its image"
+  );
+  assert_script_wrote_only_fedya_sources(page, [DOM_PHOTO]);
+  assert_only_expected_images(page, { welcome: false, photos: [{ src: DOM_PHOTO, inArticleContaining: "Смотрите" }] });
   assert.ok(!page.doc.attributeLog.some(([, name, value]) => /^(on|style)/i.test(name) || /javascript:|evil/.test(value)));
 });
 
@@ -2737,7 +3234,7 @@ scenario("a_photo_that_loads_late_keeps_the_newest_message_in_view_unless_the_re
   let height = 400;
   Object.defineProperty(box, "scrollHeight", { get: () => height });
   box.clientHeight = 300;
-  const image = box.byTag("img")[0];
+  const image = box.byClass("msg-photo")[0];
 
   // Drawn at the end of the thread (400 - 100 - 300 = 0 below the view); the photograph then gets its height.
   box.scrollTop = 100;
@@ -2757,8 +3254,129 @@ scenario("a_photo_that_loads_late_keeps_the_newest_message_in_view_unless_the_re
 scenario("no_photo_means_no_image", async () => {
   const page = await open(oneConversation());
 
-  assert.equal(page.messages().byTag("img").length, 0);
-  assert.deepEqual(page.doc.attributeLog.filter(([, name]) => name === "src"), []);
+  assert.equal(page.messages().byClass("msg-photo").length, 0);
+  assert_only_decorative_images(page, { welcome: false });
+  assert_script_wrote_only_fedya_sources(page);
+});
+
+scenario("correctly_formed_artwork_wrappers_in_unrelated_interface_regions_are_rejected", async () => {
+  const decorativeImage = (doc, classes, src, width, height) => {
+    const image = doc.createElement("img");
+    image.className = classes.join(" ");
+    image.setAttribute("src", src);
+    image.setAttribute("alt", "");
+    image.setAttribute("aria-hidden", "true");
+    image.setAttribute("width", width);
+    image.setAttribute("height", height);
+    image.setAttribute("decoding", "async");
+    return image;
+  };
+  const brandWrapper = (doc) => {
+    const wrap = doc.createElement("div");
+    wrap.className = "brand-wrap";
+    wrap.appendChild(decorativeImage(doc, ["brand-portrait", "fedya-portrait"], FEDYA_PORTRAIT, "160", "160"));
+    return wrap;
+  };
+  const welcomeArt = (doc) => {
+    const art = doc.createElement("div");
+    art.className = "welcome-art";
+    art.setAttribute("aria-hidden", "true");
+    art.appendChild(decorativeImage(doc, ["fedya-full"], FEDYA_FULL, "1024", "1536"));
+    return art;
+  };
+  const welcomeWrapper = (doc) => {
+    const welcome = doc.createElement("div");
+    welcome.className = "empty empty-welcome";
+    welcome.appendChild(welcomeArt(doc));
+    const greeting = doc.createElement("div");
+    greeting.className = "welcome-greeting";
+    greeting.appendChild(doc.createElement("p"));
+    welcome.appendChild(greeting);
+    return welcome;
+  };
+  const assistantIdentityRow = (doc) => {
+    const head = doc.createElement("div");
+    head.className = "msg-head";
+    head.setAttribute("aria-hidden", "true");
+    head.appendChild(decorativeImage(doc, ["msg-avatar", "fedya-portrait"], FEDYA_PORTRAIT, "160", "160"));
+    const author = doc.createElement("span");
+    author.className = "msg-author";
+    author.textContent = "Федя";
+    head.appendChild(author);
+    return head;
+  };
+
+  // A correctly formed header portrait wrapper in another interface region is still rejected.
+  {
+    const page = await open(oneConversation());
+    assert_only_expected_images(page, { welcome: false });
+    page.el("profile-body").appendChild(brandWrapper(page.doc));
+    assert.throws(
+      () => assert_only_expected_images(page, { welcome: false }),
+      /the brand wrapper exists only in the application header/
+    );
+  }
+
+  // A correctly formed welcome wrapper in another interface region is rejected whether the
+  // scenario expects no welcome or already has its own welcome in the message pane.
+  {
+    const page = await open(oneConversation());
+    page.el("profile-body").appendChild(welcomeWrapper(page.doc));
+    assert.throws(
+      () => assert_only_expected_images(page, { welcome: false }),
+      /empty welcome wrapper outside the conversation message pane/
+    );
+  }
+  {
+    const page = await open((env) => env.signedIn([]));
+    assert_only_expected_images(page, { welcome: true });
+    page.el("profile-body").appendChild(welcomeWrapper(page.doc));
+    assert.throws(
+      () => assert_only_expected_images(page, { welcome: true }),
+      /empty welcome wrapper outside the conversation message pane/
+    );
+  }
+  // A correctly formed welcome illustration wrapper outside a welcome is rejected.
+  {
+    const page = await open(oneConversation());
+    page.el("profile-body").appendChild(welcomeArt(page.doc));
+    assert.throws(
+      () => assert_only_expected_images(page, { welcome: false }),
+      /no welcome illustration wrapper without an expected welcome/
+    );
+  }
+  // Expected welcome presence comes from the scenario state, not from finding a wrapper.
+  {
+    const page = await open((env) => env.signedIn([]));
+    const messages = page.el("messages");
+    messages.removeChild(messages.byClass("empty-welcome")[0]);
+    assert.throws(
+      () => assert_only_expected_images(page, { welcome: true }),
+      /welcome presence in the conversation message pane does not match the scenario state/
+    );
+  }
+
+  // A correctly formed assistant identity row in another interface region is rejected.
+  {
+    const page = await open(oneConversation());
+    page.el("profile-body").appendChild(assistantIdentityRow(page.doc));
+    assert.throws(
+      () => assert_only_expected_images(page, { welcome: false }),
+      /assistant identity row outside the conversation message pane/
+    );
+  }
+  // A correctly formed assistant message wrapper in another interface region is rejected.
+  {
+    const page = await open(oneConversation());
+    const article = page.doc.createElement("article");
+    article.className = "msg msg-assistant";
+    article.appendChild(assistantIdentityRow(page.doc));
+    page.el("profile-body").appendChild(article);
+    assert.throws(
+      () => assert_only_expected_images(page, { welcome: false }),
+      /assistant message outside the conversation message pane/
+    );
+  }
 });
 
 // ============================================================================================
@@ -3855,8 +4473,10 @@ scenario("hostile_product_and_recipe_text_stays_text_in_the_shopping_pane", asyn
   // address the page could load.)
   for (const [tag, name] of page.doc.attributeLog) {
     assert.ok(!/^on/i.test(name), `${tag}[${name}]`);
-    assert.ok(!["style", "href", "src", "srcdoc", "action", "formaction"].includes(name), `${tag}[${name}]`);
+    assert.ok(!["style", "href", "srcdoc", "action", "formaction"].includes(name), `${tag}[${name}]`);
   }
+  assert_script_wrote_only_fedya_sources(page);
+  assert_only_expected_images(page, { welcome: false });
 });
 
 scenario("a_shopping_list_chosen_on_a_narrow_screen_closes_the_drawer", async () => {
@@ -4900,15 +5520,17 @@ scenario("a_profile_name_and_address_are_text_not_markup", async () => {
   await page.settle();
 
   assert.ok(page.el("profile-body").textContent.includes(HOSTILE), "the saved name is read as text");
-  assert.equal(page.doc.root.byTag("img").length, 0);
-  assert.equal(page.doc.root.byTag("svg").length, 0);
+  assert.equal(page.el("profile-body").byTag("img").length, 0);
+  assert_only_decorative_images(page, { welcome: true });
+  assert_script_wrote_only_fedya_sources(page);
   assert.equal(page.doc.root.byTag("script").length, 2, "only the two the server wrote");
 
   page.el("profile-body").buttons(Logic.TEXT.profileEdit)[0].click();
   await page.settle();
   assert.equal(page.el("profile-name").value, HOSTILE);
-  assert.equal(page.doc.root.byTag("img").length, 0);
-  assert.equal(page.doc.root.byTag("svg").length, 0);
+  assert.equal(page.el("profile-body").byTag("img").length, 0);
+  assert_only_decorative_images(page, { welcome: true });
+  assert_script_wrote_only_fedya_sources(page);
 });
 
 scenario("a_name_that_was_never_set_is_a_note_and_the_form_opens_empty", async () => {

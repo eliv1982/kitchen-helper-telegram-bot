@@ -599,7 +599,8 @@
         els.counter.textContent = "";
         els.announcer.textContent = "";
         els.alerter.textContent = "";
-        lastThread = { id: null, first: null, last: null };
+        lastThread = { id: null, first: null, last: null, welcome: false, welcomeSeen: false };
+        savedWelcomeTop = null;
         lastPendingNote = "";
       }
       lastScreen = screen;
@@ -3641,6 +3642,25 @@
       "data-id": item.type === "message" ? String(item.id) : false,
     });
     node.appendChild(h("p", { class: "visually-hidden", text: mine ? "Вы:" : "Федя, помощник:" }));
+    if (!mine && item.type === "message") {
+      // Fedya's portrait and visible name for the reader. They repeat the attribution above, so
+      // they stay out of the accessibility tree; the image is decorative and takes no focus.
+      // (Pending placeholders and the person's own messages never get an avatar.)
+      node.appendChild(
+        h("div", { class: "msg-head", "aria-hidden": "true" }, [
+          h("img", {
+            class: "msg-avatar fedya-portrait",
+            src: "/static/fedya-portrait.webp",
+            alt: "",
+            "aria-hidden": "true",
+            width: "160",
+            height: "160",
+            decoding: "async",
+          }),
+          h("span", { class: "msg-author", text: "Федя" }),
+        ])
+      );
+    }
     if (item.photo) {
       // The photo that came with the message. Its address is this site's own route, which the logic checked
       // against a strict pattern (Logic.PHOTO_URL); the server serves it to its owner only.
@@ -3719,7 +3739,10 @@
     return node;
   }
 
-  var lastThread = { id: null, first: null, last: null };
+  var lastThread = { id: null, first: null, last: null, welcome: false, welcomeSeen: false };
+  // Where the reader was on a shown welcome while its conversation is reloaded (loading clears
+  // the box for a moment), so the welcome returns to that position when the history is ready.
+  var savedWelcomeTop = null;
   var lastPendingNote = "";
 
   function nearBottom() {
@@ -3749,9 +3772,21 @@
   function drawThread(thread, conversationId) {
     var box = els.messages;
     var changedConversation = lastThread.id !== conversationId;
+    var sameConversation = !changedConversation;
+    var isWelcome = thread.status === "ready" && thread.empty;
+    // The first display of a ready empty welcome is at its top, whether it is the first page
+    // (no conversations yet), a saved empty conversation that has just finished loading, or a
+    // draft opened from a history conversation. Later renders keep the reader's own position.
+    var firstWelcome = isWelcome && !(sameConversation && lastThread.welcomeSeen);
     var wasNearBottom = nearBottom();
     var previousHeight = box.scrollHeight;
     var previousTop = box.scrollTop;
+    if (sameConversation && lastThread.welcome && !isWelcome && thread.status !== "ready") {
+      savedWelcomeTop = { id: conversationId, top: previousTop };
+    }
+    if (changedConversation) {
+      savedWelcomeTop = null;
+    }
     clear(box);
 
     if (thread.status === "loading") {
@@ -3791,11 +3826,25 @@
         box.appendChild(older);
       }
       if (thread.empty) {
-        var empty = h("div", { class: "empty" });
+        var empty = h("div", { class: "empty empty-welcome" });
+        // The full-body illustration is decorative (the greeting names Fedya) and is shown
+        // beside the greeting on wide screens and compactly above it on narrow ones.
+        var art = h("div", { class: "welcome-art", "aria-hidden": "true" }, [
+          h("img", {
+            class: "fedya-full",
+            src: "/static/fedya-full.webp",
+            alt: "",
+            "aria-hidden": "true",
+            width: "1024",
+            height: "1536",
+            decoding: "async",
+          }),
+        ]);
+        var greeting = h("div", { class: "welcome-greeting" });
         // The greeting, in the same words as the login card and Telegram: presentation only,
         // no message and no request. The first line keeps the lead styling.
         Logic.TEXT.emptyThread.forEach(function (part, index) {
-          empty.appendChild(
+          greeting.appendChild(
             index === 0 ? h("p", { class: "lead", text: part }) : h("p", { text: part })
           );
         });
@@ -3810,7 +3859,9 @@
           });
           chips.appendChild(chip);
         });
-        empty.appendChild(chips);
+        greeting.appendChild(chips);
+        empty.appendChild(art);
+        empty.appendChild(greeting);
         box.appendChild(empty);
       }
       thread.items.forEach(function (item) {
@@ -3878,7 +3929,18 @@
     }
     var lastItem = thread.items.length ? thread.items[thread.items.length - 1] : null;
     var lastKey = lastItem ? (lastItem.type === "pending" ? "pending" : lastItem.type === "day" ? null : String(lastItem.id)) : null;
-    if (changedConversation || thread.status !== "ready") {
+    if (isWelcome) {
+      if (firstWelcome) {
+        // The welcome opens at its illustration and greeting; on the smallest screens the
+        // suggestions sit below and are reached by scrolling down, not the other way round.
+        box.scrollTop = 0;
+      } else if (savedWelcomeTop !== null && savedWelcomeTop.id === conversationId) {
+        box.scrollTop = savedWelcomeTop.top;
+      } else {
+        box.scrollTop = previousTop;
+      }
+      savedWelcomeTop = null;
+    } else if (changedConversation || thread.status !== "ready") {
       box.scrollTop = box.scrollHeight;
     } else if (firstId !== lastThread.first && lastKey === lastThread.last) {
       box.scrollTop = previousTop + (box.scrollHeight - previousHeight); // older messages were added above
@@ -3888,7 +3950,8 @@
       box.scrollTop = previousTop;
     }
     followEnd = nearBottom();
-    lastThread = { id: conversationId, first: firstId, last: lastKey };
+    var welcomeSeen = isWelcome || (sameConversation && !isWelcome && thread.status !== "ready" && lastThread.welcomeSeen);
+    lastThread = { id: conversationId, first: firstId, last: lastKey, welcome: isWelcome, welcomeSeen: welcomeSeen };
   }
 
   // The composer -----------------------------------------------------------------------------------------

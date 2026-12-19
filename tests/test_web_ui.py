@@ -367,6 +367,23 @@ def test_the_product_is_house_helper_everywhere_the_page_names_itself_and_the_ki
     assert "составить список покупок по рецепту. Расскажи, что тебе нужно, — разберемся вместе." in html
 
 
+def test_the_header_shows_the_fedya_portrait_beside_the_brand_without_changing_navigation():
+    html = ui.render_shell(telegram=True, email=True)
+    page = Shell(html)
+
+    images = page.elements("img")
+    assert len(images) == 1  # the shell's header portrait; the script draws the other artwork
+    portrait = images[0]
+    assert portrait["src"] == "/static/fedya-portrait.webp"
+    assert portrait["alt"] == "" and portrait["aria-hidden"] == "true"
+    assert portrait["width"] == "160" and portrait["height"] == "160"
+    assert "tabindex" not in portrait and "role" not in portrait
+
+    header = html[html.index('<header class="topbar">') : html.index("</header>")]
+    assert header.index('class="brand-portrait fedya-portrait"') < header.index('<p class="brand">House Helper</p>')
+    assert 'id="drawer-toggle"' in header and 'id="logout"' in header
+
+
 def test_the_icon_is_named_for_the_product():
     icon = (STATIC / "icon.svg").read_text(encoding="utf-8")
 
@@ -496,6 +513,8 @@ async def test_the_page_and_its_files_are_public_and_the_same_for_everyone(tmp_p
         ("chat-logic.js", "text/javascript; charset=utf-8"),
         ("app.js", "text/javascript; charset=utf-8"),
         ("icon.svg", "image/svg+xml"),
+        ("fedya-full.webp", "image/webp"),
+        ("fedya-portrait.webp", "image/webp"),
     ],
 )
 async def test_each_static_file_is_served_as_the_file_with_its_type_and_an_etag(tmp_path, name, media):
