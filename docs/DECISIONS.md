@@ -424,6 +424,38 @@ KHD-50 for any other release, and authorizes no deployment. The full record is
   architecture, Scope Lock or implementation; AG-03, AG-04, PP-01-A2; any extension of the
   exception to another release.
 
+## Owner decision — HH-VIS-REL-01-OD-01 conditional exception to KHD-50 (2026-12-19)
+
+The Owner approved **HH-VIS-REL-01-OD-01**, a narrow, release-specific conditional exception to
+KHD-50 for HH-VIS-REL-01, after the independently audited static Fedya visual integration and its
+final implementation verification (PASS; both implementation findings CLOSED). This is a
+release-specific decision identifier: it does **not** assign or consume a new global KHD number,
+does not rewrite the FIX-01 Behavioral Evaluation, and does not remove KHD-50 for any other
+release. The full release record is
+[`docs/product/HH-VIS-REL-01_Release_Record.md`](product/HH-VIS-REL-01_Release_Record.md).
+
+| ID | Decision | Status |
+|---|---|---|
+| **HH-VIS-REL-01-OD-01** | **HH-VIS-REL-01 conditional exception to KHD-50 (release-specific; no global KHD number assigned).** (1) The exception applies **exclusively** to the executable candidate `cd32408e8496c4ba05ff378a110c34257ba6ad84`. (2) The verified production base is `9c03b75f9815fd5f071a2134c8f3b7fc8330b9ca`. (3) Scope is limited to the independently audited static Fedya visual integration and directly related tests. (4) The original HH-BRAND-01-FIX-01 Behavioral Evaluation remains **FAILED — 24 PASS / 6 FAIL**; cases 1, 2, 21, 22, 24 and 25 remain unresolved. (5) The Owner accepts the previously identified residual risks exclusively for this visual release. (6) Comparative behavioral equivalence, improvement or deterioration against running production is not independently established; that uncertainty is accepted for this candidate only. (7) No additional Behavioral Evaluation and no completion of FIX-02 are required for this specific release; FIX-02 remains **OPEN / PAUSED**, and AG-03, AG-04 and unfinished PP-01-A2 work remain unauthorized. (8) **KHD-50 remains in force for every other release.** (9) Existing UX-08 and UX-09 limitations remain unchanged. (10) The exception becomes effective only after exact-candidate full CI, production preflight, isolation/provenance verification, confirmation of schema 0014 with no migration required, verified backup, isolated restore and rollback readiness. (11) Deployment requires separate explicit Owner authorization under KHD-29. (12) Post-deployment infrastructure, data integrity, desktop Web, iPhone and Telegram verification remains mandatory. (13) A separate documentation commit may record this decision but does not change the authorized executable SHA. | **ACCEPTED — Owner-approved 2026-12-19; CONDITIONAL RELEASE EXCEPTION RECORDED / RELEASE GATES PENDING / DEPLOYMENT NOT AUTHORIZED** |
+
+### Why / alternatives / boundaries
+
+- **Narrow by construction:** one executable SHA, one verified production base and one release
+  scope — the audited static Fedya visual integration and directly related tests. Every other
+  release, including any FIX-01-derived candidate, remains subject to KHD-50 as recorded.
+- **Evidence preserved:** the FIX-01 evaluation remains FAILED 24/6 and its six unresolved cases
+  remain unresolved. This decision accepts residual risk for this visual release; it does not
+  convert a failure into a pass or claim a production comparison that was not established.
+- **Operational gates retained:** full CI at the exact candidate, production preflight,
+  provenance/isolation checks, schema 0014 confirmation with no migration required, verified
+  backup, isolated restore and rollback readiness precede effectiveness; deployment still needs
+  separate explicit Owner authorization under KHD-29.
+- **No silent rewrite:** KHD-50, KHD-56 and the prior HH-REL-01 record remain historical;
+  HH-VIS-REL-01-OD-01 is additive and release-specific.
+- **Not decided here:** deployment or post-deployment acceptance; any change to the FIX-01
+  behavioral baseline; FIX-02 architecture, Scope Lock or implementation; AG-03, AG-04 or
+  PP-01-A2; any extension of the exception to another release.
+
 ## Change discipline
 
 Add a new decision (date, rationale, alternatives and approval source) only after an actual decision. For a change to an earlier decision, reference its ID and record the replacement instead of silently rewriting history. Link full Stage 2A/2B originals when recovered.
