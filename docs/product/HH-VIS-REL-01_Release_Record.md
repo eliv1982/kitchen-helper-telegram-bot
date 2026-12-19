@@ -9,8 +9,9 @@
 | Exclusive executable candidate | `cd32408e8496c4ba05ff378a110c34257ba6ad84` |
 | Verified production base | `9c03b75f9815fd5f071a2134c8f3b7fc8330b9ca` |
 | Release scope | Independently audited static Fedya visual integration and directly related tests only |
-| Current status | **CONDITIONAL RELEASE EXCEPTION RECORDED / EXACT-CANDIDATE CI #114 SUCCESS / PRE-DEPLOYMENT EVIDENCE VERIFIED / IMMEDIATE PRE-CUTOVER RECHECKS AND OWNER DEPLOYMENT AUTHORIZATION PENDING / DEPLOYMENT NOT AUTHORIZED** |
-| Deployment | **NOT AUTHORIZED and NOT PERFORMED.** Pre-deployment evidence is verified; immediate pre-cutover rechecks and separate explicit Owner authorization under KHD-29 remain required. |
+| Current status | **HH-VIS-REL-01 — RELEASED / ACCEPTED / CLOSED.** |
+| Deployment | **DEPLOYED — HH-VIS-10B TECHNICAL VERIFICATION PASSED.** Explicit Owner authorization under KHD-29 received 2026-12-19; production cutover completed approximately 17:30:28 UTC; executable revision `cd32408e8496c4ba05ff378a110c34257ba6ad84`; running image `house-helper:cd32408e8496` (`sha256:c0bc469f2c6572b2ede27d2b8fb937d7a1b6dedd7bf94fd9452d0a48d90ec9eb`). |
+| Final acceptance | **ACCEPTED by Owner and Teya on 2026-12-19** (production Owner acceptance evidence in §14.3). |
 
 ## 1. Purpose and status
 
@@ -26,9 +27,13 @@ It preserves all earlier evidence and decisions without rewriting them. The orig
 and UX-09 limitations remain unchanged.
 
 This record was later updated documentation-only with verified pre-deployment evidence
-(CI #114, HH-VIS-09A, HH-VIS-09B, HH-VIS-09D and HH-VIS-01B cleanup confirmation, §13). The
-executable release SHA remains `cd32408e8496c4ba05ff378a110c34257ba6ad84`; documentation changes
-do not replace it.
+(CI #114, HH-VIS-09A, HH-VIS-09B, HH-VIS-09D and HH-VIS-01B cleanup confirmation, §13), and
+then with final deployment, refreshed recovery point and production Owner acceptance evidence
+(§14). On 2026-12-19 the Owner and Teya accepted **HH-VIS-REL-01**, and HH-VIS-10B completed the
+authorized deployment with technical verification passed. The final status is
+**HH-VIS-REL-01 — RELEASED / ACCEPTED / CLOSED.** All historical findings, decision boundaries
+and evidence are preserved. The executable release SHA remains
+`cd32408e8496c4ba05ff378a110c34257ba6ad84`; documentation changes do not replace it.
 
 ## 2. Candidate identity, production baseline and scope
 
@@ -36,12 +41,16 @@ do not replace it.
 - **Verified production base:** `9c03b75f9815fd5f071a2134c8f3b7fc8330b9ca`.
 - **Release scope:** the independently audited static Fedya visual integration and directly
   related tests only.
-- **Production state:** unchanged, on schema 0014 and the original serving image; no deployment
-  has occurred.
+- **Production state:** HH-VIS-10B deployed the authorized candidate
+  `cd32408e8496c4ba05ff378a110c34257ba6ad84` in running image
+  `house-helper:cd32408e8496`; the original rollback image was retained and rollback was not
+  required; PostgreSQL container, database identity, schema 0014, mounts, aggregate counts and
+  integrity fingerprints remained unchanged.
 - The exception applies exclusively to the candidate above. A separate documentation commit may
   record this decision but does not change the authorized executable SHA.
-- The exception does not authorize deployment and does not extend automatically to any later
-  release.
+- The exception does not itself authorize deployment; separate explicit Owner authorization
+  under KHD-29 was received on 2026-12-19 (see §14). The exception does not extend automatically
+  to any later release.
 
 ## 3. Owner decision — HH-VIS-REL-01-OD-01
 
@@ -90,7 +99,9 @@ number. It is additive to, and does not rewrite, KHD-50, KHD-56 or the prior HH-
 | **HH-VIS-09A** | Preflight and isolation: **PASS** (see §13). |
 | **HH-VIS-09B** | Backup and isolated restore: **PASS**, cleanup confirmed; two successful isolated rehearsals; local root-only plaintext recovery point; no new offsite copy created (see §13). |
 | **Exact-candidate CI #114** | **SUCCESS** at `cd32408e8496c4ba05ff378a110c34257ba6ad84`, run `50501639279`; both Python 3.10 and 3.12 matrix jobs passed (see §13). |
-| **HH-VIS-09D** | Candidate image `house-helper:cd32408e8496` built and payload-verified (108/108 match); runtime and dependency tree unchanged; exact rollback image retained; production unchanged (see §13). |
+| **HH-VIS-09D** | Candidate image `house-helper:cd32408e8496` built and payload-verified (108/108 match); runtime and dependency tree unchanged; exact rollback image retained; production unchanged at the pre-deployment stage (see §13). |
+| **HH-VIS-10B** | **DEPLOYED — TECHNICAL VERIFICATION PASSED.** Explicit Owner deployment authorization under KHD-29 received 2026-12-19; production cutover completed approximately 17:30:28 UTC at `cd32408e8496c4ba05ff378a110c34257ba6ad84`; running image `house-helper:cd32408e8496`; original rollback image retained and rollback not required (see §14). |
+| **HH-VIS-11 / Final closure** | Owner and Teya accepted HH-VIS-REL-01 on 2026-12-19; production Owner functional acceptance recorded from Owner-provided screenshots and confirmation; final status **HH-VIS-REL-01 — RELEASED / ACCEPTED / CLOSED** (see §14). |
 
 ## 5. Accepted artwork
 
@@ -134,28 +145,33 @@ chronology above; the 209/878 figures are the final developer-reported totals af
 The Owner accepted the static Fedya visual integration recorded in §5. Owner visual acceptance is
 product/visual acceptance only: it does not replace exact-candidate full CI, does not by itself
 authorize deployment and does not rewrite the FAILED 24/6 FIX-01 Behavioral Evaluation or the
-KHD-50 release gate for other releases.
+KHD-50 release gate for other releases. Final production Owner functional acceptance is recorded
+in §14.3.
 
-## 9. Outstanding release gates
+## 9. Release gates and final status
 
 | Gate | Requirement | State |
 |---|---|---|
 | **Exact-candidate full CI** | Full CI at the exact executable candidate `cd32408e8496c4ba05ff378a110c34257ba6ad84` (verified, not merely developer-reported) | **PASS — CI #114, run `50501639279`, SUCCESS; both Python 3.10 and 3.12 matrix jobs passed (see §13)** |
-| **Production preflight** | Production preflight against the verified production base `9c03b75f9815fd5f071a2134c8f3b7fc8330b9ca` | **PASS — HH-VIS-09A; immediate pre-cutover rechecks remain required** |
-| **Isolation / provenance verification** | Confirm candidate identity, release ancestry and operational isolation | **PASS — HH-VIS-09A; owner-prepared incremental Git bundle transfer and detached checkout verified at exact candidate SHA and parent; immediate pre-cutover rechecks remain required** |
-| **Schema** | Confirm schema 0014 with no migration required | **CONFIRMED — production remains unchanged on schema 0014; no migration required; immediate pre-cutover rechecks remain required** |
-| **Backup** | Verified backup | **PASS — HH-VIS-09B; archive SHA-256 `2e23423afa0fda5e7e78948bf7f1523eadfc06ea1642119374b8716fbdc6a6ea`, published 15:43:45Z; local root-only plaintext recovery point; no new offsite copy created; immediate pre-cutover rechecks remain required** |
-| **Restore** | Isolated restore verification | **PASS — HH-VIS-09B; two successful isolated rehearsals; cleanup confirmed; immediate pre-cutover rechecks remain required** |
-| **Rollback readiness** | Rollback readiness confirmed | **VERIFIED — exact rollback image retained: `house-helper:9c03b75f9815`, `sha256:a450601b22b9cb7e81bb98d4d9a4a6dfb0d62179b505bf52a1948b4f258d0674`; immediate pre-cutover rechecks remain required** |
-| **Deployment authorization** | Separate explicit Owner authorization under KHD-29 | **NOT AUTHORIZED** |
-| **Deployment and post-deployment acceptance** | Infrastructure, data integrity, PostgreSQL, desktop Web, iPhone and Telegram verification | **NOT AUTHORIZED / NOT PERFORMED / PENDING** |
+| **Production preflight** | Production preflight against the verified production base `9c03b75f9815fd5f071a2134c8f3b7fc8330b9ca` | **PASS — HH-VIS-09A; immediate pre-cutover rechecks completed in HH-VIS-10B** |
+| **Isolation / provenance verification** | Confirm candidate identity, release ancestry and operational isolation | **PASS — HH-VIS-09A; owner-prepared incremental Git bundle transfer and detached checkout verified at exact candidate SHA and parent; pre-cutover rechecks completed in HH-VIS-10B** |
+| **Schema** | Confirm schema 0014 with no migration required | **CONFIRMED — schema 0014 remains unchanged; no migration required or performed** |
+| **Backup** | Verified backup | **PASS — HH-VIS-09B; archive SHA-256 `2e23423afa0fda5e7e78948bf7f1523eadfc06ea1642119374b8716fbdc6a6ea`, published 15:43:45Z; local root-only plaintext recovery point; no new offsite copy created; refreshed post-cutover recovery point recorded in §14.2** |
+| **Restore** | Isolated restore verification | **PASS — HH-VIS-09B; two successful isolated rehearsals; cleanup confirmed; refreshed recovery point isolated restore PASS in §14.2** |
+| **Rollback readiness** | Rollback readiness confirmed | **VERIFIED — exact rollback image retained: `house-helper:9c03b75f9815`, `sha256:a450601b22b9cb7e81bb98d4d9a4a6dfb0d62179b505bf52a1948b4f258d0674`; rollback not required in HH-VIS-10B** |
+| **Deployment authorization** | Separate explicit Owner authorization under KHD-29 | **RECEIVED — explicit Owner authorization on 2026-12-19** |
+| **Deployment and post-deployment acceptance** | Infrastructure, data integrity, PostgreSQL, desktop Web, iPhone and Telegram verification | **DEPLOYED — HH-VIS-10B TECHNICAL VERIFICATION PASSED; Owner functional acceptance received 2026-12-19 (see §14; individual reopening of a pre-existing dialogue not separately evidenced)** |
 
 Verified pre-deployment evidence satisfies the pre-deployment gates recorded from HH-VIS-09A,
-HH-VIS-09B and HH-VIS-09D and exact-candidate CI #114 (see §13), but the exception and release
-remain subject to **immediate pre-cutover rechecks**. Deployment remains a separate explicit
-Owner authorization under KHD-29 and has not been authorized or performed. Production remains
-unchanged on schema 0014 and the original serving image. Post-deployment infrastructure, data
-integrity, PostgreSQL, desktop Web, iPhone and Telegram verification remains mandatory.
+HH-VIS-09B and HH-VIS-09D and exact-candidate CI #114 (see §13). **HH-VIS-10B completed the
+authorized deployment** after explicit Owner authorization under KHD-29 on 2026-12-19, with
+production cutover completed approximately 17:30:28 UTC and technical verification passed.
+Production now runs executable revision `cd32408e8496c4ba05ff378a110c34257ba6ad84` in image
+`house-helper:cd32408e8496` (`sha256:c0bc469f2c6572b2ede27d2b8fb937d7a1b6dedd7bf94fd9452d0a48d90ec9eb`).
+PostgreSQL container, database identity, schema 0014, mounts, aggregate counts and integrity
+fingerprints remained unchanged; the original rollback image was retained and rollback was not
+required. The refreshed recovery point and Owner-provided production functional acceptance are
+recorded in §14. All historical findings, decision boundaries and evidence remain preserved.
 
 ## 10. Historical operational deviation — HH-VIS-01B temporary remote hash-file write
 
@@ -176,18 +192,27 @@ completed and absence was confirmed on **2026-12-19 at 15:11:39Z**.
 - Existing **UX-08** and **UX-09** limitations remain unchanged.
 - The prior HH-REL-01 record (`docs/product/HH-REL-01_Release_Record.md`) and KHD-56 remain
   historical decisions; this record does not modify them or assign a new global KHD number.
+- **HH-VIS-REL-01-OD-01 remains specific to the authorized executable revision**
+  `cd32408e8496c4ba05ff378a110c34257ba6ad84`; final closure does not extend it to another
+  revision or release.
+- **Animation and Garden development remain separate future work.**
+- **No integration into main is authorized by HH-VIS-11.**
 
 ## 12. What this record does not establish
 
-- It does not establish deployment authorization, deployment or post-deployment acceptance.
-- It does not replace the requirement for immediate pre-cutover rechecks or the separate explicit
-  Owner authorization under KHD-29.
+- It does not claim independent execution of the Owner-provided user-operated production
+  acceptance checks; those are recorded as Owner-provided screenshots and confirmation dated
+  2026-12-19.
+- It does not establish individual reopening of a pre-existing dialogue, which was not separately
+  evidenced.
 - It does not establish comparative behavioral equivalence, improvement or deterioration against
   running production; that uncertainty is accepted only for this candidate.
 - It does not change, reopen or rewrite the FIX-01 Behavioral Evaluation or its frozen rubric.
 - It does not authorize FIX-02 work, AG-03, AG-04 or PP-01-A2.
 - It does not erase or reclassify the historical HH-VIS-01B operational deviation; cleanup
   completion is recorded separately.
+- It does not authorize integration into main, extend HH-VIS-REL-01-OD-01 to another revision or
+  release, or decide Animation or Garden development.
 
 ## 13. Verified pre-deployment evidence (HH-VIS-09A, HH-VIS-09B, HH-VIS-09D and CI #114)
 
@@ -235,25 +260,100 @@ documentation changes do not replace it.
 - **Runtime and dependency tree:** **unchanged**.
 - **Exact rollback image retained:** `house-helper:9c03b75f9815`,
   `sha256:a450601b22b9cb7e81bb98d4d9a4a6dfb0d62179b505bf52a1948b4f258d0674`.
-- **Production remains unchanged:** on schema 0014 and the original serving image. No production
-  operation or deployment was performed.
+- **Production at HH-VIS-09D (pre-deployment):** unchanged, on schema 0014 and the original
+  serving image. No production operation or deployment was performed at that stage; final
+  deployment is recorded in §14.
 
 ### 13.5 Immediate pre-cutover rechecks and authorization
 
-Verified evidence does not remove the requirement for immediate pre-cutover rechecks. Deployment
-still requires separate explicit Owner authorization under KHD-29, and post-deployment
-infrastructure, data integrity, desktop Web, iPhone and Telegram verification remains mandatory.
+Verified pre-deployment evidence did not remove the requirement for immediate pre-cutover
+rechecks. Subsequently, explicit Owner authorization under KHD-29 was received on 2026-12-19,
+and HH-VIS-10B completed cutover with technical verification passed (§14). Post-deployment
+infrastructure, data integrity, desktop Web, iPhone and Telegram verification remained mandatory
+and Owner functional acceptance was received on 2026-12-19 (§14.3).
 
-## 14. Documentation files changed
+## 14. Final deployment, refreshed recovery point and production Owner acceptance
+
+### 14.1 HH-VIS-10B deployment and technical verification
+
+- **HH-VIS-10B: DEPLOYED — TECHNICAL VERIFICATION PASSED.**
+- **Owner deployment authorization:** explicit Owner authorization under KHD-29 received on
+  **2026-12-19**.
+- **Production cutover:** completed approximately **17:30:28 UTC**.
+- **Executable revision:** `cd32408e8496c4ba05ff378a110c34257ba6ad84`.
+- **Running image:** `house-helper:cd32408e8496`.
+- **Image ID:** `sha256:c0bc469f2c6572b2ede27d2b8fb937d7a1b6dedd7bf94fd9452d0a48d90ec9eb`.
+- **Rollback:** original rollback image retained (`house-helper:9c03b75f9815`,
+  `sha256:a450601b22b9cb7e81bb98d4d9a4a6dfb0d62179b505bf52a1948b4f258d0674`); rollback was
+  not required.
+- **Data and infrastructure integrity:** PostgreSQL container, database identity, schema 0014,
+  mounts, aggregate counts and integrity fingerprints remained unchanged.
+- **Artwork from production origin:** both Fedya assets were successfully verified from the
+  production origin.
+- **Operations:** maintenance configuration and scheduled operations remained unchanged.
+
+### 14.2 Refreshed recovery point
+
+- **Archive:** `/var/lib/house-helper/preflight/house-helper-hh-vis-10b-20261219T172513Z.tar`
+- **Published:** `2026-12-19T17:25:18Z`
+- **SHA-256:** `901ad51f8ce7db73182ce5fa844aa048380f70b81bcfd4a7b8c60372b5a170b2`
+- **Archive verification:** **PASS**.
+- **Isolated restore run:** `ee7f27c0b14104d0f377e4424da72925`: **PASS**.
+- **Isolation and cleanup:** **confirmed**.
+- **Recovery point scope:** local root-only plaintext recovery point; **no new encrypted offsite
+  copy was created**.
+
+### 14.3 Production Owner functional acceptance
+
+Owner-provided screenshots and confirmation dated **2026-12-19** establish:
+
+- **Desktop Web:** welcome screen, header portrait, assistant identity and live conversation:
+  **PASS**.
+- **iPhone:** welcome screen, Telegram sign-in, conversation rendering, message submission and
+  response: **PASS**.
+- **Telegram:** dialogue selection, continuation and response: **PASS**.
+- **Shared synchronization:** conversation synchronization across Desktop Web, iPhone and
+  Telegram: **PASS**.
+- **Existing dialogue history:** remains visible. Individual reopening of a pre-existing
+  dialogue was not separately evidenced.
+- **Telegram display name:** the Owner manually updated it to `🏡 Федя | House Helper`.
+- **Visual identity:** accepted by Teya and the Owner.
+- **Final explicit Owner acceptance:** received on **2026-12-19**.
+
+These production checks are recorded from Owner-provided screenshots and confirmation; this
+record does not claim independent execution of these user-operated tests.
+
+### 14.4 Preserved HH-VIS-10B observations and limitations
+
+The HH-VIS-10B observations and limitations are preserved:
+
+- existing PostgreSQL healthcheck authentication log pattern;
+- handled Telegram startup duplicate-key event;
+- GET-only static route;
+- corrected rehearsal-status file permissions.
+
+### 14.5 Final status and boundaries
+
+**HH-VIS-REL-01 — RELEASED / ACCEPTED / CLOSED.**
+
+HH-VIS-REL-01-OD-01 remains specific to the authorized executable revision
+`cd32408e8496c4ba05ff378a110c34257ba6ad84`. KHD-50, the FIX-01 behavioral findings, FIX-02,
+AG-03, AG-04, unfinished PP-01-A2 work and existing UX limitations retain their prior status.
+Animation and Garden development remain separate future work. No integration into main is
+authorized by HH-VIS-11.
+
+## 15. Documentation files changed
 
 - `docs/DECISIONS.md` — additive release-specific decision section **HH-VIS-REL-01-OD-01** only
   (HH-VIS-08).
 - `docs/product/HH-VIS-REL-01_Release_Record.md` — new document (HH-VIS-08); updated
   documentation-only with verified pre-deployment evidence (CI #114, HH-VIS-09A, HH-VIS-09B,
-  HH-VIS-09D and HH-VIS-01B cleanup confirmation).
+  HH-VIS-09D and HH-VIS-01B cleanup confirmation); updated documentation-only with final
+  deployment, refreshed recovery point, production Owner acceptance and final closure
+  (HH-VIS-11).
 
 No executable code, test, configuration, artwork, migration, dependency, prompt or deployment
-asset was modified. No Git operation, test run, external call or production operation was
-performed to write this record or its update.
+asset was modified. No Git operation, test run, external call, production access, deployment or
+configuration change was performed to write this record or its updates.
 
-**Final status: OWNER-APPROVED CONDITIONAL RELEASE EXCEPTION RECORDED — EXACT-CANDIDATE CI #114 SUCCESS — PRE-DEPLOYMENT EVIDENCE VERIFIED — IMMEDIATE PRE-CUTOVER RECHECKS AND KHD-29 DEPLOYMENT AUTHORIZATION PENDING — DEPLOYMENT NOT AUTHORIZED.**
+**Final status: HH-VIS-REL-01 — RELEASED / ACCEPTED / CLOSED.**
