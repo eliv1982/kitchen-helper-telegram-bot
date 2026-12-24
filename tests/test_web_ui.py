@@ -170,6 +170,63 @@ async def test_the_flags_follow_what_the_running_application_has(tmp_path):
     assert flags(neither) == (False, False, True)
 
 
+@pytest.mark.parametrize(
+    "structured_recipes, recipe_reader",
+    [(False, False), (True, False), (False, True), (True, True)],
+)
+def test_the_reader_and_structured_recipe_flags_are_independent_and_keep_the_portrait(
+    structured_recipes, recipe_reader
+):
+    page = shell_for(
+        telegram=True,
+        email=True,
+        structured_recipes=structured_recipes,
+        recipe_reader=recipe_reader,
+    )
+    body = next(attrs for tag, attrs in page.tags if tag == "body")
+
+    assert body["data-structured-recipes"] == ("1" if structured_recipes else "0")
+    assert body["data-recipe-reader"] == ("1" if recipe_reader else "0")
+    # The feature flags ride on <body>; they neither add nor hide the header portrait.
+    images = page.elements("img")
+    assert len(images) == 1
+    assert images[0]["src"] == "/static/fedya-portrait.webp"
+    assert images[0]["alt"] == "" and images[0]["aria-hidden"] == "true"
+    assert "tabindex" not in images[0] and "role" not in images[0]
+
+
+def test_the_reader_and_structured_recipe_flags_default_to_off():
+    page = shell_for(telegram=True, email=True)
+    body = next(attrs for tag, attrs in page.tags if tag == "body")
+
+    assert body["data-structured-recipes"] == "0"
+    assert body["data-recipe-reader"] == "0"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "structured_recipes, recipe_reader",
+    [(False, False), (True, False), (False, True), (True, True)],
+)
+async def test_the_served_page_carries_the_reader_and_structured_recipe_flags_independently(
+    tmp_path, structured_recipes, recipe_reader
+):
+    base = settings_for(tmp_path / "flags.db")
+    settings = WebSettings(
+        database_url=base.database_url,
+        structured_recipes=structured_recipes,
+        recipe_reader=recipe_reader,
+    )
+    async with serving(create_app(settings)) as client:
+        page = Shell((await client.get("/")).text)
+    body = next(attrs for tag, attrs in page.tags if tag == "body")
+
+    assert body["data-structured-recipes"] == ("1" if structured_recipes else "0")
+    assert body["data-recipe-reader"] == ("1" if recipe_reader else "0")
+    assert len(page.elements("img")) == 1
+    assert page.elements("img")[0]["src"] == "/static/fedya-portrait.webp"
+
+
 @pytest.mark.asyncio
 async def test_the_shell_holds_no_secret_and_no_deployment_detail(tmp_path):
     (tmp_path / "x").mkdir()
@@ -367,6 +424,23 @@ def test_the_product_is_house_helper_everywhere_the_page_names_itself_and_the_ki
     assert "составить список покупок по рецепту. Расскажи, что тебе нужно, — разберемся вместе." in html
 
 
+def test_the_header_shows_the_fedya_portrait_beside_the_brand_without_changing_navigation():
+    html = ui.render_shell(telegram=True, email=True)
+    page = Shell(html)
+
+    images = page.elements("img")
+    assert len(images) == 1  # the shell's header portrait; the script draws the other artwork
+    portrait = images[0]
+    assert portrait["src"] == "/static/fedya-portrait.webp"
+    assert portrait["alt"] == "" and portrait["aria-hidden"] == "true"
+    assert portrait["width"] == "160" and portrait["height"] == "160"
+    assert "tabindex" not in portrait and "role" not in portrait
+
+    header = html[html.index('<header class="topbar">') : html.index("</header>")]
+    assert header.index('class="brand-portrait fedya-portrait"') < header.index('<p class="brand">House Helper</p>')
+    assert 'id="drawer-toggle"' in header and 'id="logout"' in header
+
+
 def test_the_icon_is_named_for_the_product():
     icon = (STATIC / "icon.svg").read_text(encoding="utf-8")
 
@@ -496,6 +570,8 @@ async def test_the_page_and_its_files_are_public_and_the_same_for_everyone(tmp_p
         ("chat-logic.js", "text/javascript; charset=utf-8"),
         ("app.js", "text/javascript; charset=utf-8"),
         ("icon.svg", "image/svg+xml"),
+        ("fedya-full.webp", "image/webp"),
+        ("fedya-portrait.webp", "image/webp"),
     ],
 )
 async def test_each_static_file_is_served_as_the_file_with_its_type_and_an_etag(tmp_path, name, media):

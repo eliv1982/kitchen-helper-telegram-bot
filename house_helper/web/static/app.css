@@ -370,6 +370,24 @@ textarea[aria-invalid="true"] {
   color: var(--on-color);
 }
 
+.brand-wrap {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+}
+
+.brand-portrait {
+  flex: none;
+  width: 2.5rem;
+  height: 2.5rem;
+  border: 2px solid var(--on-color);
+  border-radius: 50%;
+  background: var(--on-color);
+  object-fit: cover;
+}
+
 .brand {
   flex: 1;
   min-width: 0;
@@ -933,6 +951,40 @@ textarea[aria-invalid="true"] {
   text-align: center;
 }
 
+/* A new conversation: Fedya's full-body illustration sits beside the greeting on wide
+   screens and compactly above it on narrow ones (see the narrow media query below). */
+.empty-welcome {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  max-width: 46rem;
+  text-align: left;
+}
+
+.welcome-art {
+  flex: none;
+  width: 11rem;
+}
+
+.welcome-art img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.welcome-greeting {
+  flex: 1;
+  min-width: 0;
+}
+
+.welcome-greeting .chips {
+  justify-content: flex-start;
+}
+
 .chips {
   display: flex;
   flex-wrap: wrap;
@@ -990,6 +1042,33 @@ textarea[aria-invalid="true"] {
   align-self: flex-start;
   border-left: 5px solid var(--green);
   border-bottom-left-radius: 0.3rem;
+}
+
+/* Fedya's portrait and visible name at the top of an answer. The screen reader already hears
+   the attribution from the visually-hidden label; this row is hidden from it and the image is
+   decorative. */
+.msg-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-bottom: 0.4rem;
+}
+
+.msg-avatar {
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--pale);
+  object-fit: cover;
+}
+
+.msg-author {
+  color: var(--green-dark);
+  font-size: 0.85rem;
+  font-weight: 600;
+  line-height: 1.2;
 }
 
 /* A long answer (a recipe, usually) takes the reading column instead of shrinking to the width
@@ -1872,8 +1951,36 @@ textarea[aria-invalid="true"] {
     background: rgba(22, 32, 51, 0.5);
   }
 
+  .topbar {
+    gap: 0.5rem;
+  }
+
   .brand {
     font-size: 1rem;
+  }
+
+  .brand-wrap {
+    gap: 0.4rem;
+  }
+
+  .brand-portrait {
+    width: 2rem;
+    height: 2rem;
+  }
+
+  .empty-welcome {
+    flex-direction: column;
+    gap: 1rem;
+    max-width: 34rem;
+    text-align: center;
+  }
+
+  .welcome-art {
+    width: 6.5rem;
+  }
+
+  .welcome-greeting .chips {
+    justify-content: center;
   }
 
   .btn-send {
@@ -1901,6 +2008,17 @@ textarea[aria-invalid="true"] {
     order: 3;
     flex: 1 1 100%;
     overflow-wrap: normal;
+    text-align: center;
+  }
+
+  html[data-text-size="large"] .brand-wrap {
+    order: 3;
+    flex: 1 1 100%;
+    justify-content: center;
+  }
+
+  html[data-text-size="large"] .brand-wrap .brand {
+    flex: 0 1 auto;
     text-align: center;
   }
 }

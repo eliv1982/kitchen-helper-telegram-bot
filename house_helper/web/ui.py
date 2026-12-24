@@ -4,7 +4,8 @@ Two routes, both public (the page holds nothing of anyone's: who the visitor is,
 what they may see, is decided by the /auth and /api routes the page calls):
 
   GET /                  the shell, made by the server for this request
-  GET /static/<name>     one of a fixed few files: the script, the logic, the style, the icon
+  GET /static/<name>     one of a fixed few files: the script, the logic, the style, the icon,
+                         the Fedya artwork
 
 The shell is the one dynamic thing. It carries, as data attributes of <body>, the
 non-sensitive facts the page cannot learn any other way before it has signed anyone in:
@@ -50,6 +51,8 @@ ASSETS: dict[str, str] = {
     "chat-logic.js": "text/javascript; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
     "icon.svg": "image/svg+xml",
+    "fedya-full.webp": "image/webp",
+    "fedya-portrait.webp": "image/webp",
 }
 
 CONTENT_SECURITY_POLICY = "; ".join(
@@ -165,7 +168,10 @@ _SHELL = f"""\
 <div id="screen-app" class="app" data-drawer="closed" hidden>
   <header class="topbar">
     <button id="drawer-toggle" class="btn btn-onblue drawer-toggle" type="button" aria-controls="sidebar" aria-expanded="false"><span class="burger" aria-hidden="true"></span>Меню</button>
-    <p class="brand">House Helper</p>
+    <div class="brand-wrap">
+      <img class="brand-portrait fedya-portrait" src="/static/fedya-portrait.webp" alt="" aria-hidden="true" width="160" height="160" decoding="async">
+      <p class="brand">House Helper</p>
+    </div>
     <button id="logout" class="btn btn-onblue" type="button">Выйти</button>
   </header>
   <div class="workspace">
