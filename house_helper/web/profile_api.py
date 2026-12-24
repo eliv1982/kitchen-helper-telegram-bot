@@ -67,11 +67,15 @@ from fastapi.responses import JSONResponse
 
 from house_helper.persistence import profile as profile_store
 from house_helper.persistence.authn import AuthenticatedSession
+from house_helper.web import identity_protocol
 from house_helper.web.chat_api import (
     ChatRoute,
     _read_json_object,
     authenticated,
     authenticated_mutation,
+    exact_document,
+    identity_profile_mutation,
+    identity_profile_read,
 )
 from house_helper.web.database import WebDatabase
 from house_helper.web.dependencies import get_database
@@ -168,6 +172,7 @@ def _changes(document: dict) -> dict[str, Any]:
 @router.get("/profile")
 async def read_profile(
     current: AuthenticatedSession = Depends(authenticated),
+    identity: identity_protocol.Identity = Depends(identity_profile_read),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
     try:
@@ -185,9 +190,20 @@ async def read_profile(
 async def update_profile(
     request: Request,
     current: AuthenticatedSession = Depends(authenticated_mutation),
+    identity: identity_protocol.Identity = Depends(identity_profile_mutation),
     database: WebDatabase = Depends(get_database),
 ) -> Response:
-    changes = _changes(await _read_json_object(request, limit=MAX_PROFILE_BODY))
+    # Continuity-form PATCH carries the matching identity_format root guard, validated
+    # and removed before `_changes` (Contract §3.12 route 23). Legacy and string-v1
+    # profile bodies are unchanged, including rejecting an unknown root member.
+    changes = _changes(
+        exact_document(
+            await _read_json_object(
+                request, limit=MAX_PROFILE_BODY, strict=identity.exact
+            ),
+            identity,
+        )
+    )
     now = request.app.state.clock()
     try:
         profile = await database.run(

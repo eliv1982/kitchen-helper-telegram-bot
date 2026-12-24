@@ -150,26 +150,42 @@ def _error_from_http(exc: HTTPException) -> ApiError:
 
 
 def apply_identity_headers(
-    request: Request, response: Response, covered: bool
+    request: Request,
+    response: Response,
+    covered: bool,
+    *,
+    continuity_only: bool = False,
 ) -> None:
     """Settle the protocol headers of one covered response (Contract §4.5, §4.6).
 
-    Every response of a covered route carries `Vary: X-HH-Identity-Format`, merged with
-    *every* `Vary` field line already present (a response may carry several); one that
-    selected exact mode also carries `X-HH-Identity-Format-Applied: string-v1`, errors and
-    204 included. A negotiation refusal carries no applied header, because no exact mode
-    was selected; an auth or Origin failure carries none either, because negotiation never
-    ran. Unrelated headers are left alone.
+    Every response of a 21-route ``string-v1`` covered route carries
+    `Vary: X-HH-Identity-Format`, merged with *every* `Vary` field line already present
+    (a response may carry several); one that selected an exact form also carries
+    `X-HH-Identity-Format-Applied: <selected token>`, errors and 204 included. A
+    negotiation refusal carries no applied header, because no exact form was selected; an
+    auth or Origin failure carries none either, because negotiation never ran.
+
+    The two profile routes are in the closed continuity register but keep their legacy
+    and ``string-v1`` headers unchanged; `continuity_only` leaves them untouched unless
+    the request actually entered continuity negotiation (`request.state.identity_vary`).
     """
     if not covered:
         return
+    if continuity_only and not getattr(request.state, "identity_vary", False):
+        # Early profile refusals (Origin/authentication) happen before select_profile,
+        # so consult the request header: a continuity-profile request still gets Vary,
+        # with no applied confirmation; legacy/string-v1 profile stays unchanged.
+        if not identity_protocol.profile_identity_negotiation_attempted(request):
+            return
     response.headers["Vary"] = identity_protocol.merged_vary(
         response.headers.getlist("Vary")
     )
-    if getattr(request.state, "identity_exact", False):
-        response.headers[identity_protocol.APPLIED_HEADER] = (
-            identity_protocol.EXACT_TOKEN
-        )
+    token = getattr(request.state, "identity_token", None)
+    if token is None and getattr(request.state, "identity_exact", False):
+        # Unit-level callers that set only the historical boolean flag.
+        token = identity_protocol.EXACT_TOKEN
+    if token:
+        response.headers[identity_protocol.APPLIED_HEADER] = token
 
 
 class ChatRoute(APIRoute):
@@ -183,10 +199,16 @@ class ChatRoute(APIRoute):
     def get_route_handler(self) -> Callable[[Request], Any]:
         original = super().get_route_handler()
         route = f"{'/'.join(sorted(self.methods or ()))} {self.path}"
-        covered = identity_protocol.is_covered(self.methods, self.path)
+        string_covered = identity_protocol.is_covered(self.methods, self.path)
+        covered = string_covered or identity_protocol.is_continuity_route(
+            self.methods, self.path
+        )
+        continuity_only = covered and not string_covered
 
         def identity_headers(request: Request, response: Response) -> None:
-            apply_identity_headers(request, response, covered)
+            apply_identity_headers(
+                request, response, covered, continuity_only=continuity_only
+            )
 
         async def handler(request: Request) -> Response:
             correlation_id = new_correlation_id()  # never taken from the request
@@ -309,6 +331,20 @@ async def identity_exact_only(
     return identity_protocol.select(request, current, require_exact=True)
 
 
+async def identity_profile_read(
+    request: Request, current: AuthenticatedSession = Depends(authenticated)
+) -> identity_protocol.Identity:
+    """The profile read is in the continuity register; legacy/string-v1 are unchanged."""
+    return identity_protocol.select_profile(request, current)
+
+
+async def identity_profile_mutation(
+    request: Request, current: AuthenticatedSession = Depends(authenticated_mutation)
+) -> identity_protocol.Identity:
+    """The profile write: Origin and authentication precede profile negotiation."""
+    return identity_protocol.select_profile(request, current)
+
+
 # --- reading a request ---------------------------------------------------------------
 
 
@@ -359,10 +395,12 @@ def exact_string_id(value: Any, domain: str) -> int:
 
 
 def exact_document(document: dict, identity: identity_protocol.Identity) -> dict:
-    """The body's field mapping: in exact mode the root guard is validated and removed."""
+    """The body's field mapping: in exact mode the matching root guard is validated and
+    removed (``string-v1`` or ``string-v1-continuity``, Contract §7.1)."""
     if not identity.exact:
         return document
-    return identity_protocol.strip_json_guard(document)
+    expected = identity.token or identity_protocol.EXACT_TOKEN
+    return identity_protocol.strip_json_guard(document, expected)
 
 
 def guarded_resource_id(
@@ -370,16 +408,22 @@ def guarded_resource_id(
 ) -> UUID:
     """The outer resource UUID of a bodyless DELETE (Contract §7.2).
 
-    Exact mode requires the `s1~` guard; without it the refusal is
+    Exact mode requires the selected form's guard: `s1~` for ``string-v1`` and `s2~` for
+    ``string-v1-continuity``. Without the selected prefix the refusal is
     `identity_guard_required`. After stripping, a value that is not a UUID is the route's
-    own not-found answer. Legacy mode keeps the existing plain-UUID parser, so an `s1~`
+    own not-found answer. Legacy mode keeps the existing plain-UUID parser, so a guarded
     path without the header is that same not-found answer.
     """
     if not identity.exact:
         if _UUID.fullmatch(raw) is None:
             raise ApiError(not_found)
         return UUID(raw)
-    stripped = identity_protocol.strip_delete_guard(raw)
+    prefix = (
+        identity_protocol.CONTINUITY_DELETE_GUARD_PREFIX
+        if identity.continuity
+        else identity_protocol.DELETE_GUARD_PREFIX
+    )
+    stripped = identity_protocol.strip_delete_guard(raw, prefix)
     if stripped is None:
         raise ApiError("identity_guard_required")
     if _UUID.fullmatch(stripped) is None:

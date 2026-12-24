@@ -70,6 +70,16 @@ protocol blocks to its answers and the page offers one Save control for each rec
 Starting with the wording unchanged is the whole point: the switch only adds a
 formatting addition to the shared prompt and a parser in front of the rendering.
 
+Session continuity (PP-01-A2-3 U-17) is independent key material, never another secret.
+Two settings enable it together:
+
+  HOUSE_HELPER_SESSION_CONTINUITY_KEY_ID   [a-z0-9][a-z0-9_-]{0,15}
+  HOUSE_HELPER_SESSION_CONTINUITY_KEY      unpadded base64url of exactly 32 random bytes
+
+With both unset the continuity form is unavailable: /auth/me omits `session_continuity`
+and `string-v1-continuity` answers 503 continuity_unavailable. A partial or malformed
+setting refuses startup and no error ever prints the key material.
+
 The Adaptive Recipe Reader's durable recipe context (PP-01-A2-1) is a separate switch,
 independent of the one above and off unless it is set:
 
@@ -117,6 +127,11 @@ from house_helper.persistence.identifiers import (
     is_mailable_address,
     is_printable_ascii,
     normalize_identity,
+)
+from house_helper.web.session_continuity import (
+    KEY_ENV as SESSION_CONTINUITY_KEY_ENV,
+    KEY_ID_ENV as SESSION_CONTINUITY_KEY_ID_ENV,
+    ContinuityKey,
 )
 from house_helper.web.telegram_botapi import TOKEN_PATTERN
 
@@ -417,6 +432,9 @@ class WebSettings:
     # while ordinary chat, structured generation and the recovery/replay of already
     # accepted bound requests are unchanged.
     recipe_reader: bool = False
+    # PP-01-A2-3 U-17: independent session-continuity key material. None means the
+    # continuity form is unavailable; a configured key is validated on construction.
+    session_continuity: Optional[ContinuityKey] = None
 
     @property
     def session(self) -> Optional[SessionSettings]:
@@ -428,6 +446,10 @@ class WebSettings:
         return None
 
     def __post_init__(self) -> None:
+        if self.session_continuity is not None and not isinstance(
+            self.session_continuity, ContinuityKey
+        ):
+            raise WebConfigError("session continuity configuration is not valid")
         if (
             self.auth is not None
             and self.email is not None
@@ -607,6 +629,30 @@ def load_recipe_reader(env: Optional[Mapping[str, str]] = None) -> bool:
     )
 
 
+def load_session_continuity(
+    env: Optional[Mapping[str, str]] = None,
+) -> Optional[ContinuityKey]:
+    """The U-17 continuity key from `env`: None when neither setting is set, the
+    validated key when both are, and WebConfigError for a partial or malformed
+    configuration. A value is never quoted in the error."""
+    source = os.environ if env is None else env
+    values = _values(source, (SESSION_CONTINUITY_KEY_ID_ENV, SESSION_CONTINUITY_KEY_ENV))
+    if all(value is None for value in values.values()):
+        return None
+    missing = [name for name, value in values.items() if value is None]
+    if missing:
+        raise WebConfigError(
+            "Session continuity is only partly configured; also set: " + ", ".join(missing)
+        )
+    try:
+        return ContinuityKey.from_encoded(
+            values[SESSION_CONTINUITY_KEY_ID_ENV], values[SESSION_CONTINUITY_KEY_ENV]
+        )
+    except ValueError as exc:
+        # ContinuityKey's messages name the setting and its rule, never the value.
+        raise WebConfigError(str(exc)) from None
+
+
 def load_web_settings(env: Optional[Mapping[str, str]] = None) -> WebSettings:
     """Settings from `env` (os.environ by default). Raises WebConfigError."""
     source = os.environ if env is None else env
@@ -618,4 +664,5 @@ def load_web_settings(env: Optional[Mapping[str, str]] = None) -> WebSettings:
         telegram_bot=load_bot_settings(source),
         structured_recipes=load_structured_recipes(source),
         recipe_reader=load_recipe_reader(source),
+        session_continuity=load_session_continuity(source),
     )

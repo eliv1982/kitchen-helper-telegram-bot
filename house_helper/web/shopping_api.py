@@ -884,9 +884,19 @@ async def delete_shopping_item(
     database: WebDatabase = Depends(get_database),
 ) -> Response:
     # The outer list UUID is guarded on exact DELETE; the item UUID is unchanged
-    # (Contract §7.2, A3-WP1-AC-09).
-    wanted = guarded_resource_id(list_id, "shopping_list_not_found", identity)
-    wanted_item = _item_id(item_id)
+    # (Contract §7.2, A3-WP1-AC-09). For string-v1-continuity the Contract §4.9 order
+    # puts route/path parsing before the strict path guard: the unguarded item UUID
+    # (and a correctly prefixed list UUID) are parsed first, so a malformed item path
+    # yields its existing 404 before a missing/wrong outer guard yields 400. Legacy and
+    # string-v1 preserve their already-accepted guard-first order.
+    if identity.continuity and not list_id.startswith(
+        identity_protocol.CONTINUITY_DELETE_GUARD_PREFIX
+    ):
+        wanted_item = _item_id(item_id)
+        wanted = guarded_resource_id(list_id, "shopping_list_not_found", identity)
+    else:
+        wanted = guarded_resource_id(list_id, "shopping_list_not_found", identity)
+        wanted_item = _item_id(item_id)
     now = request.app.state.clock()
     with _errors():
         await database.run(

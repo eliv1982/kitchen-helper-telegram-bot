@@ -97,6 +97,11 @@ The flow, and where each protection sits:
             Lax cookie is also what keeps cross-site POSTs (logout) from carrying
             it; logout additionally refuses a request whose Origin is not ours.
 
+PP-01-A2-3 U-17: a live /auth/me 200 also carries the non-authenticating
+session_continuity marker when independent continuity key material is configured
+(session_continuity.py); with it unset the field is omitted. 401/503, login, static
+and error responses carry no marker, and the marker is never a credential.
+
 Every answer here says Cache-Control: no-store and Referrer-Policy: no-referrer.
 Errors are a fixed code in {"detail": ...}, never an echo of the request, a reason
 from the provider, or anything about why the allowlist said no beyond the status.
@@ -119,7 +124,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from house_helper.persistence import authn, invitations
 from house_helper.persistence.authn import AuthenticatedSession, IssuedSession
-from house_helper.web import invite_pages
+from house_helper.web import invite_pages, session_continuity
 from house_helper.web.database import DatabaseClosed, WebDatabase
 from house_helper.web.settings import AuthSettings, SessionSettings
 from house_helper.web.telegram_oidc import (
@@ -561,13 +566,25 @@ async def telegram_callback(
 
 @router.get("/me")
 async def me(
-    response: Response, current: AuthenticatedSession = Depends(require_user)
+    request: Request,
+    response: Response,
+    current: AuthenticatedSession = Depends(require_user),
 ) -> dict[str, str]:
     response.headers.update(_PRIVATE_HEADERS)
-    return {
+    body = {
         "user_id": str(current.user_id),
         "session_expires_at": current.expires_at.isoformat(),
     }
+    # PP-01-A2-3 U-17 (Contract §12.4.1): for a live session with independent continuity
+    # key material configured, deliver the non-authenticating marker in this 200 body
+    # only. With the settings unset the field is omitted; 401/503 and every error carry
+    # none. It is never a credential and never replaces the session cookie.
+    key = getattr(request.app.state.settings, "session_continuity", None)
+    if key is not None:
+        body["session_continuity"] = session_continuity.derive_marker(
+            key, current.session_id, current.user_id
+        )
+    return body
 
 
 def _expected_user(request: Request) -> Optional[UUID]:

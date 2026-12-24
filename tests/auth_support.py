@@ -441,6 +441,7 @@ async def auth_app(
     bot_transport: Optional[Any] = None,
     structured_recipes: bool = False,
     recipe_reader: bool = False,
+    continuity: Optional[Any] = None,
     **options: Any,
 ):
     """The application with Telegram login on, started, and a client for it.
@@ -474,6 +475,7 @@ async def auth_app(
             telegram_bot=bot_settings,
             structured_recipes=structured_recipes,
             recipe_reader=recipe_reader,
+            session_continuity=continuity,
         ),
         provider_transport=telegram.transport(),
         clock=clock,

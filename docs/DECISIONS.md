@@ -885,6 +885,76 @@ The Owner **ACCEPTED R8** on 2026-12-24. The exact patch `C:\Users\eliv\Download
 - **Implementation remains separate:** WP-2 implementation, server U-17 work, persistence-helper modification, migration, activation, deployment and release require separate explicit authorization. Production is unchanged; the HH-REL-01 exception is not inherited; all seven release gates remain open.
 - **KHD-76 is an index label for an actual Owner decision:** it records the Owner's 2026-12-24 R8 acceptance and bounded KHD-74 amendment and creates no authority beyond it.
 
+## Owner decision — PP-01-A2-3 KHD-76 U-17 Server Foundation implementation authorization (2026-12-24)
+
+The Owner authorized the bounded implementation of **KHD-76 U-17 Server Foundation** on
+2026-12-24 on baseline `main` @ `e4c8ba8` (CI #117 SUCCESS). The three frozen normative
+documents control: the Exact Identity Protocol Contract v1.0 (R5), the PP-01-A2
+Architecture Lock v1.2 (R5) and the PP-01-A2-3 Scope Lock v1.0 (R5), as accepted by
+KHD-74 and KHD-76. This is an implementation authorization only; no implementation
+acceptance is recorded.
+
+| ID | Decision | Status |
+|---|---|---|
+| **KHD-77** | **PP-01-A2-3 KHD-76 U-17 Server Foundation — bounded server implementation authorization.** (1) The Owner authorizes implementation of the bounded U-17 server foundation only: independent continuity key configuration and marker derivation; authenticated `/auth/me` marker delivery; `string-v1-continuity` negotiation, guards and confirmation; the closed 23-route register and all 15 mutation classes; the exact error catalogue and precedence; preservation of legacy/`string-v1` behavior and the credential cookie; and server-side Telegram-only authentication verification, including invitation, bot-disabled and optional-email cases. (2) The three frozen normative documents are the controlling specifications; accepted requirements are not redesigned. (3) Scope restrictions: no client-side WP-2 implementation, schema changes, production access, real provider calls, new worktrees, manual CI, commit or push; unrelated untracked files and all seven release gates are preserved. (4) **Implementation acceptance is NOT recorded.** Independent audit, Owner-controlled Git/CI, WP-2 authorization, release and deployment remain separate; KHD-75 and KHD-76 are unchanged; Production is unchanged (`9c03b75f9815`, PostgreSQL 16.15, schema `0014_user_measure_overrides`, migration 0015 unapplied). | **ACCEPTED — Owner-authorized 2026-12-24; bounded server implementation authorization only; implementation acceptance NOT recorded; WP-2 not authorized; all seven release gates preserved and open** |
+
+### Why / alternatives / boundaries
+
+- **Bounded by the frozen specifications:** the Exact Identity Protocol Contract, Architecture Lock and Scope Lock as frozen under KHD-74/KHD-76 control; the accepted requirements are not redesigned.
+- **Server-side only:** no client-side WP-2 implementation, schema change, production access, real provider call, new worktree, manual CI, commit or push.
+- **Acceptance remains separate:** this decision authorizes implementation only; it records no implementation acceptance, audit result, CI result, release or deployment.
+- **KHD-77 is an index label for an actual Owner authorization:** it records the Owner's 2026-12-24 bounded authorization and creates no authority beyond it.
+
+## Owner decision — PP-01-A2-3 KHD-77 U-17 Server Foundation candidate acceptance (Owner and Teya, 2026-12-24)
+
+The Owner accepted the fingerprinted KHD-77 U-17 Server Foundation candidate, with Teya technical acceptance, on 2026-12-24. The accepted candidate is the working tree on `main` @ `e4c8ba8f29e4018ed7760df48ad6ffa0248585e4` (CI #117 SUCCESS), verified at **16/16 candidate file fingerprints** before and after the runtime evidence. This entry is documentary registration only; no tests, CI, repeated audit, commit or push were performed for it.
+
+| ID | Decision | Status |
+|---|---|---|
+| **KHD-78** | **PP-01-A2-3 KHD-77 U-17 Server Foundation — Owner and Teya acceptance of the fingerprinted candidate.** (1) The Owner accepts, with Teya technical acceptance, the KHD-77 U-17 Server Foundation candidate on baseline `main` @ `e4c8ba8f29e4018ed7760df48ad6ffa0248585e4` (CI #117 SUCCESS). (2) **Accepted findings:** the four KHD-77 implementation-audit findings are resolved and accepted: noncanonical base64url markers rejected with `400 invalid_request` before comparison with canonical unequal MAC tested separately as `409 session_continuity_mismatch`; `Vary: X-HH-Identity-Format` restored on early continuity-profile refusals with applied confirmation absent; continuity-form Shopping-item DELETE path/guard precedence corrected while legacy/`string-v1` behavior is preserved; competing-failure precedence tests and zero-side-effect marker-refusal assertions strengthened across all 15 mutation classes. (3) **Accepted evidence:** SQLite new continuity tests 100 passed and combined new/affected targeted suites 989 passed / 4 skipped (the 4 PostgreSQL-only tests then 4 passed on PostgreSQL); PostgreSQL 16.15 preflight (`server_version_num=160015`), PostgreSQL-only tests 4 passed and U-17 continuity tests 100 passed; actual older-artifact legacy `1f65a4bf7a25b0cde00e270cccd615f94871ad48` and string-v1 `2a88c3a27ba6b8f48df7db771ee989f539d00523` all-15-class mixed-version results; matching, mismatched and unavailable mixed-replica HTTP results; and the historical legacy 503 observation recorded below. (4) **Accepted pre-closure candidate fingerprints:** 16/16 match before and after verification; the exact pre-closure hashes are recorded below. Subsequent KHD-78 documentary registration changes only `docs/DECISIONS.md` and `docs/STATUS.md`; all 14 source/test candidate files remain byte-identical to the accepted hashes. (5) **Boundaries:** acceptance is of the KHD-77 server foundation candidate only. **WP-2 client implementation is NOT YET AUTHORIZED**; no client implementation, schema/migration/model/flag/dependency change, production access, deployment or release is authorized or claimed. KHD-75, KHD-76 and KHD-77 are unchanged; Production remains `9c03b75f9815`, PostgreSQL 16.15, schema `0014_user_measure_overrides`, migration 0015 unapplied; all seven release gates remain preserved and open. | **ACCEPTED — Owner and Teya accepted 2026-12-24; KHD-77 server foundation candidate; WP-2 client implementation NOT YET AUTHORIZED; all seven release gates preserved and open** |
+
+### Accepted findings and evidence
+
+- **Accepted findings (all four resolved and accepted):** (a) noncanonical base64url markers are rejected `400 invalid_request` before comparison, with a canonically spelled unequal MAC tested separately as `409 session_continuity_mismatch`; (b) early continuity-profile Origin/authentication refusals carry `Vary: X-HH-Identity-Format` with no applied confirmation, preserving unchanged legacy/`string-v1` profile behavior; (c) continuity-form Shopping-item DELETE path/guard precedence is corrected while legacy/`string-v1` order is preserved; (d) competing-failure precedence tests and zero-side-effect marker-refusal assertions cover all 15 mutation classes.
+- **SQLite evidence:** isolated per-test migrated SQLite databases with synthetic Telegram/email fixtures: new continuity tests **100 passed, 0 skipped**; combined new and affected targeted suites (U-17 continuity, identity protocol, profile, Shopping lists, auth, UI logic) **989 passed, 4 skipped**; the 4 skips were the PostgreSQL-only tests, which were subsequently run on PostgreSQL and passed (4/4). Actual older-artifact, mixed-replica and follow-up HTTP verification used isolated synthetic SQLite fixtures.
+- **PostgreSQL evidence:** PostgreSQL 16.15 preflight passed (`server_version_num=160015`, host `127.0.0.1`, port `55432`, user `hh_test`, database `postgres`); the four PostgreSQL-only tests **4 passed in 17.68s**; the U-17 continuity tests on PostgreSQL **100 passed in 97.19s** (48 non-failing pytest warnings about sync tests carrying the module asyncio mark).
+- **Actual older-artifact results:** legacy artifact `1f65a4bf7a25b0cde00e270cccd615f94871ad48` and string-v1 exact artifact `2a88c3a27ba6b8f48df7db771ee989f539d00523`, all 15 mutation classes exercised with snapshot comparisons and zero provider calls:
+  - legacy JSON writes (classes 1, 2, 6, 7, 9, 10, 12, 13, 15) answered unconfirmed `400 invalid_request`; legacy bodyless DELETEs (classes 3, 8, 11, 14) answered unconfirmed route not-found (`404 conversation_not_found`, `favorite_not_found`, `shopping_list_not_found`, `shopping_list_not_found`); legacy classes 4 and 5 answered unconfirmed `400 invalid_request` in the follow-up run described below; every class left the snapshot unchanged with zero provider calls.
+  - string-v1 exact artifact classes 1–14 answered unconfirmed `400 unsupported_identity_format` at negotiation before route/body/path processing and with no applied confirmation; class 15 profile update answered unconfirmed `400 invalid_request`; `GET /api/profile` returned unconfirmed `200` without applied confirmation for both artifacts; every class left the snapshot unchanged with zero provider calls.
+- **Mixed-replica results:** isolated synthetic SQLite HTTP replicas: matching replicas returned equal `/auth/me` markers and a continuity capability request on replica B with replica A's marker succeeded `200` with `X-HH-Identity-Format-Applied: string-v1-continuity`; mismatched key material produced different markers and replica B refused replica A's marker `409 session_continuity_mismatch` (message `Сессия изменилась. Обновите страницу.`, `retryable:false`, applied `string-v1-continuity`); replica B without continuity key material omitted the marker from `/auth/me` `200` and answered `503 continuity_unavailable` (message `Проверка сессии сейчас недоступна. Попробуйте еще раз чуть позже.`, `retryable:true`, applied `string-v1-continuity`); snapshot unchanged, failures empty.
+- **Historical legacy 503 observation:** the first mixed-version pass against legacy artifact `1f65a4b` recorded unconfirmed `503 chat_unavailable` (message `Помощник сейчас недоступен.`, `retryable:false`) for classes 4 (ordinary turn) and 5 (bound turn) because the legacy process was started without an assistant configured. This is recorded as a historical harness/configuration observation, not as the accepted rejection evidence and not as a product defect. The follow-up with the legacy assistant configured and outbound provider blocked returned unconfirmed `400 invalid_request` for both classes, with snapshot unchanged, sink hits 0 and provider-call counter unchanged (00).
+- **16/16 candidate fingerprint verification:** the accepted candidate fingerprint set was recorded before verification at `2026-12-24T19:13:20.0791261+03:00` and after verification at `2026-12-24T19:23:30.7119671+03:00`; all **16/16** entries matched.
+
+**Accepted pre-closure candidate hashes (SHA-256, 16/16):**
+
+| File | Accepted pre-closure SHA-256 |
+|---|---|
+| `docs/DECISIONS.md` | `9562bb520a23d97d607134e26a00076666f5b9d05301a34ce5df7d0f294b3fed` |
+| `docs/STATUS.md` | `03b73f96692f450756ab081d5c204ef7136ff326e369e263ee88e8cb70f37188` |
+| `house_helper/web/auth.py` | `843d50bdf0acb223d0b54c8952df8fc0931641fec9e7798d270513a550fffde1` |
+| `house_helper/web/chat_api.py` | `647a053a321b52a29304a48345ef7bbfbc14ea5f7b6e8f2fa26879866438d0e1` |
+| `house_helper/web/diagnostics.py` | `5364e1a6b9483f16e0beb479e9c5ab3a8569a81a46adbab791091dce4d3dd0c9` |
+| `house_helper/web/identity_protocol.py` | `6bf85e17399bfaf5d89cae926f22830c9aa2058900a03ae5569ea92e11dc0971` |
+| `house_helper/web/profile_api.py` | `73ba5a22a293f7dab43b3eb8672b4f2867523b46d84047f8a89cc07edb7d7d42` |
+| `house_helper/web/session_continuity.py` | `ccaa7ec2b7be752e150c0f8fb2b6fffb790926b6420ef9e81c10916b6aa595f0` |
+| `house_helper/web/settings.py` | `31444157381e52ce8fb047f0a060c1157bda443e80481b0760f163df2426a3af` |
+| `house_helper/web/shopping_api.py` | `18ca0493ff58b9949a215e4d6ddab889a12f3987cba603015a6c89d87c9e1f16` |
+| `tests/auth_support.py` | `1d9d9b0e4bb3e08066c569d9169910957f926b19150197eb4ee5fe131f4ad2b5` |
+| `tests/conftest.py` | `5389a3dcddf5a3055753d01330e7cde84fc30c5214eee07f91b831ebcb2f16f5` |
+| `tests/email_support.py` | `760a06ca52e84f6a6813c1ed9e92cb5c2051c9e11e07c6a381aeec4bd0a2358d` |
+| `tests/continuity_support.py` | `0830e8d4047241f2b22ebb1f4d69e8de5b2f1b1eba8852711db2cde61131335b` |
+| `tests/test_web_identity_continuity.py` | `cffeeca103cace36b443ec2014ce497fc18cf4f08c347decf0efb7fbc39afd95` |
+| `tests/test_web_session_continuity.py` | `0c7f8769c281c1041a2b41d8d6c4aadaac33224db659b3b40688be672d2bf891` |
+
+**Subsequent documentary change:** KHD-78 registration modifies only `docs/DECISIONS.md` and `docs/STATUS.md`; those two documentary files therefore no longer carry their accepted pre-closure hashes. The remaining 14 source and test files are byte-identical to the accepted pre-closure candidate hashes above; no source or test file was changed for this acceptance record.
+
+### Why / alternatives / boundaries
+
+- **Acceptance is bounded to the fingerprinted server candidate:** KHD-78 accepts the KHD-77 U-17 server foundation evidence and candidate only; it does not authorize WP-2 client implementation or any later work package.
+- **Evidence classes are kept distinct:** SQLite targeted tests, PostgreSQL targeted tests, actual older-artifact/mixed-replica HTTP, and the 16/16 fingerprint check are recorded separately; the historical legacy 503 observation is preserved without converting it into product rejection evidence.
+- **Documentary-only closure:** this entry records acceptance; it performs no tests, CI, repeated audit, commit or push, and makes no production, deployment or release claim.
+- **KHD-78 is an index label for an actual acceptance:** it records the Owner and Teya acceptance of 2026-12-24 and creates no authority beyond it; KHD-75, KHD-76 and KHD-77 are unchanged.
+
 ## Change discipline
 
 Add a new decision (date, rationale, alternatives and approval source) only after an actual decision. For a change to an earlier decision, reference its ID and record the replacement instead of silently rewriting history. Link full Stage 2A/2B originals when recovered.

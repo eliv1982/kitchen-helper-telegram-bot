@@ -4,6 +4,8 @@ Every error the chat API answers is one of the entries of CATALOGUE: a stable co
 (the client's contract: it never changes wording), the HTTP status, a message in
 Russian that is fixed text (nothing from the request, from an exception or from the
 provider is ever put into it), and whether trying the same thing again can help. The
+two PP-01-A2-3 U-17 continuity refusals are kept apart in CONTINUITY_CATALOGUE
+(exact/continuity-only; CATALOGUE remains the unchanged legacy/string-v1 surface). The
 body is
 
     {"detail": <code>, "message": <Russian text>, "retryable": <bool>,
@@ -220,6 +222,23 @@ CATALOGUE: dict[str, ErrorSpec] = {
     "internal_error": _spec(500, "Что-то пошло не так. Попробуйте еще раз чуть позже.", True),
 }
 
+# PP-01-A2-3 U-17 (Contract §5.2-§5.3): the two continuity-protocol refusals belong to
+# the exact/continuity catalogue only and are deliberately NOT added to the legacy
+# formal wire catalogue above (CATALOGUE stays the unchanged legacy/string-v1 surface).
+# Neither has retry fields: `continuity_unavailable` is retryable but emits no
+# retry_after_seconds and no Retry-After header.
+CONTINUITY_CATALOGUE: dict[str, ErrorSpec] = {
+    "session_continuity_mismatch": _spec(
+        409, "Сессия изменилась. Обновите страницу."
+    ),
+    "continuity_unavailable": _spec(
+        503, "Проверка сессии сейчас недоступна. Попробуйте еще раз чуть позже.", True
+    ),
+}
+
+# Every code an ApiError may carry; the legacy catalogue itself is untouched.
+_ALL_CATALOGUE: dict[str, ErrorSpec] = {**CATALOGUE, **CONTINUITY_CATALOGUE}
+
 # Seconds, for the codes where the advice is to wait and ask again.
 RETRY_AFTER_SECONDS: dict[str, int] = {
     "conversation_busy": 5,
@@ -248,7 +267,7 @@ class ApiError(Exception):
         **format_values: Any,
     ) -> None:
         super().__init__(code)
-        if code not in CATALOGUE:
+        if code not in _ALL_CATALOGUE:
             raise KeyError(code)
         self.code = code
         self.category = category
@@ -262,7 +281,7 @@ class ApiError(Exception):
 
     @property
     def spec(self) -> ErrorSpec:
-        return CATALOGUE[self.code]
+        return _ALL_CATALOGUE[self.code]
 
     @property
     def message(self) -> str:

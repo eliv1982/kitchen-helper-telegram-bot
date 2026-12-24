@@ -181,6 +181,7 @@ async def email_app(
     telegram: bool = False,
     configure: Optional[Callable[[Any], None]] = None,
     mailer: Optional[FakeMailer] = None,
+    continuity: Optional[Any] = None,
     **options: Any,
 ):
     """The application with email login on (and Telegram login too, if asked),
@@ -196,13 +197,20 @@ async def email_app(
     settings = email_settings(origin, **options)
     mailer = mailer or FakeMailer()
     fake_telegram = None
-    web = WebSettings(database_url=url, email=settings)
+    web = WebSettings(
+        database_url=url, email=settings, session_continuity=continuity
+    )
     transport = None
     if telegram:
         telegram_settings = auth_settings(origin)
         fake_telegram = FakeTelegram(clock, telegram_settings)
         transport = fake_telegram.transport()
-        web = WebSettings(database_url=url, auth=telegram_settings, email=settings)
+        web = WebSettings(
+            database_url=url,
+            auth=telegram_settings,
+            email=settings,
+            session_continuity=continuity,
+        )
     app = create_app(web, provider_transport=transport, clock=clock, email_sender=mailer)
     if configure is not None:
         configure(app)
