@@ -821,6 +821,53 @@ authorized.
 - **Not decided here:** any WP-2 or WP-3 authorization; any IA-F03 closure or waiver; any release, deployment or migration; any Engineering Retrospective or Release Strategy Review decision; any change to KHD-50 or the seven release gates.
 - **KHD-75 is an index label for an actual Owner decision:** the register's IDs are new index labels, not original ADR numbers; this entry records the Owner's 2026-12-10 acceptance and creates no substantive scope beyond it.
 
+## Owner decision — HH-VIS-REL-01-OD-01 conditional exception to KHD-50 (2026-12-19)
+
+The Owner approved **HH-VIS-REL-01-OD-01**, a narrow, release-specific conditional exception to
+KHD-50 for HH-VIS-REL-01, after the independently audited static Fedya visual integration and its
+final implementation verification (PASS; both implementation findings CLOSED). This is a
+release-specific decision identifier: it does **not** assign or consume a new global KHD number,
+does not rewrite the FIX-01 Behavioral Evaluation, and does not remove KHD-50 for any other
+release. The full release record is
+[`docs/product/HH-VIS-REL-01_Release_Record.md`](product/HH-VIS-REL-01_Release_Record.md).
+
+**Execution (recorded 2026-12-19, documentary only).** The exception was executed on the day it
+was decided and for the single authorized executable candidate only: exact-candidate full CI
+#114 (run `50501639279`) **SUCCESS**; HH-VIS-09A preflight and isolation **PASS**; HH-VIS-09B
+backup and isolated restore **PASS**; HH-VIS-09D candidate image payload verification
+**108/108 match**; schema 0014 confirmed with no migration required or performed; and, under the
+separate explicit Owner authorization that term 11 and KHD-29 require, **HH-VIS-10B** deployed
+the candidate on 2026-12-19 with production cutover completed approximately 17:30:28 UTC,
+technical verification **PASSED** and rollback not required. **HH-VIS-11** recorded the final
+closure at **RELEASED / ACCEPTED / CLOSED**, with Owner functional acceptance on 2026-12-19
+recorded from Owner-provided screenshots and confirmation. Production runs executable revision
+`cd32408e8496c4ba05ff378a110c34257ba6ad84` in image `house-helper:cd32408e8496`. Nothing in this
+execution note extends the exception to another revision or release, including the accepted
+main-baseline visual integration candidate `2d52a3b30a65944288ccd73995ae726ffed72d9e`, changes
+KHD-50, or reclassifies the FIX-01 behavioral baseline.
+
+| ID | Decision | Status |
+|---|---|---|
+| **HH-VIS-REL-01-OD-01** | **HH-VIS-REL-01 conditional exception to KHD-50 (release-specific; no global KHD number assigned).** (1) The exception applies **exclusively** to the executable candidate `cd32408e8496c4ba05ff378a110c34257ba6ad84`. (2) The verified production base is `9c03b75f9815fd5f071a2134c8f3b7fc8330b9ca`. (3) Scope is limited to the independently audited static Fedya visual integration and directly related tests. (4) The original HH-BRAND-01-FIX-01 Behavioral Evaluation remains **FAILED — 24 PASS / 6 FAIL**; cases 1, 2, 21, 22, 24 and 25 remain unresolved. (5) The Owner accepts the previously identified residual risks exclusively for this visual release. (6) Comparative behavioral equivalence, improvement or deterioration against running production is not independently established; that uncertainty is accepted for this candidate only. (7) No additional Behavioral Evaluation and no completion of FIX-02 are required for this specific release; FIX-02 remains **OPEN / PAUSED**, and AG-03, AG-04 and unfinished PP-01-A2 work remain unauthorized. (8) **KHD-50 remains in force for every other release.** (9) Existing UX-08 and UX-09 limitations remain unchanged. (10) The exception becomes effective only after exact-candidate full CI, production preflight, isolation/provenance verification, confirmation of schema 0014 with no migration required, verified backup, isolated restore and rollback readiness. (11) Deployment requires separate explicit Owner authorization under KHD-29. (12) Post-deployment infrastructure, data integrity, desktop Web, iPhone and Telegram verification remains mandatory. (13) A separate documentation commit may record this decision but does not change the authorized executable SHA. | **ACCEPTED — Owner-approved 2026-12-19; EXECUTED 2026-12-19 — RELEASED / ACCEPTED / CLOSED** *[Updated 2026-12-19: HH-VIS-10B deployed the authorized candidate at `cd32408e8496c4ba05ff378a110c34257ba6ad84` (image `house-helper:cd32408e8496`, cutover approximately 17:30:28 UTC, technical verification PASSED, rollback not required), and HH-VIS-11 recorded final closure **RELEASED / ACCEPTED / CLOSED** with Owner functional acceptance on 2026-12-19. The exception remains specific to `cd32408e8496c4ba05ff378a110c34257ba6ad84`; it is not extended to any other revision or release, including the accepted main-baseline visual integration candidate `2d52a3b30a65944288ccd73995ae726ffed72d9e`.]* |
+
+### Why / alternatives / boundaries
+
+- **Narrow by construction:** one executable SHA, one verified production base and one release
+  scope — the audited static Fedya visual integration and directly related tests. Every other
+  release, including any FIX-01-derived candidate, remains subject to KHD-50 as recorded.
+- **Evidence preserved:** the FIX-01 evaluation remains FAILED 24/6 and its six unresolved cases
+  remain unresolved. This decision accepts residual risk for this visual release; it does not
+  convert a failure into a pass or claim a production comparison that was not established.
+- **Operational gates retained:** full CI at the exact candidate, production preflight,
+  provenance/isolation checks, schema 0014 confirmation with no migration required, verified
+  backup, isolated restore and rollback readiness precede effectiveness; deployment still needs
+  separate explicit Owner authorization under KHD-29.
+- **No silent rewrite:** KHD-50, KHD-56 and the prior HH-REL-01 record remain historical;
+  HH-VIS-REL-01-OD-01 is additive and release-specific.
+- **Not decided here:** deployment or post-deployment acceptance; any change to the FIX-01
+  behavioral baseline; FIX-02 architecture, Scope Lock or implementation; AG-03, AG-04 or
+  PP-01-A2; any extension of the exception to another release.
+
 ## Change discipline
 
 Add a new decision (date, rationale, alternatives and approval source) only after an actual decision. For a change to an earlier decision, reference its ID and record the replacement instead of silently rewriting history. Link full Stage 2A/2B originals when recovered.
