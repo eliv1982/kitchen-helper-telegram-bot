@@ -321,25 +321,31 @@ async def test_without_key_material_auth_me_is_unchanged_and_carries_no_marker(t
         assert "session_continuity" not in body
 
 
-async def test_login_unavailable_503_and_static_page_carry_no_marker(tmp_path):
+async def test_login_unavailable_503_and_static_page_carry_no_marker(
+    tmp_path, database_backend
+):
     from house_helper.web.app import create_app
     from tests.web_support import serving
 
+    database = database_backend.new_database(schema="empty", tmp_path=tmp_path)
     app = create_app(
         WebSettings(
-            database_url=f"sqlite:///{tmp_path / 'no-login.db'}",
+            database_url=database.url_text,
             session_continuity=key(),
         )
     )
-    async with serving(app) as client:
-        refused = await client.get("/auth/me")
-        assert refused.status_code == 503
-        assert refused.json() == {"detail": "login_unavailable"}
-        assert "session_continuity" not in refused.text
-        assert CONTINUITY not in refused.headers
-        page = await client.get("/")
-        assert page.status_code == 200
-        assert "session_continuity" not in page.text
+    try:
+        async with serving(app) as client:
+            refused = await client.get("/auth/me")
+            assert refused.status_code == 503
+            assert refused.json() == {"detail": "login_unavailable"}
+            assert "session_continuity" not in refused.text
+            assert CONTINUITY not in refused.headers
+            page = await client.get("/")
+            assert page.status_code == 200
+            assert "session_continuity" not in page.text
+    finally:
+        database.close()
 
 
 # --- negotiation, guards, errors and precedence -----------------------------------------
