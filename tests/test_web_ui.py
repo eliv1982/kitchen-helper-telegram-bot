@@ -254,7 +254,13 @@ def test_the_shell_has_no_inline_script_or_style_and_no_handler_attribute():
         html = ui.render_shell(**flags)
 
         assert page.inline_scripts == [] and page.inline_styles == []
-        assert [a["src"] for a in page.elements("script")] == ["/static/chat-logic.js", "/static/app.js"]
+        generation = ui.asset_generation()
+        assert [a["src"] for a in page.elements("script")] == [
+            f"/static/identity.js?v={generation}",
+            f"/static/storage.js?v={generation}",
+            f"/static/chat-logic.js?v={generation}",
+            f"/static/app.js?v={generation}",
+        ]
         assert [a["href"] for a in page.elements("link")] == ["/static/icon.svg", "/static/app.css"]
         handlers = [(tag, name) for tag, attrs in page.tags for name in attrs if name.startswith("on") or name == "style"]
         assert handlers == []

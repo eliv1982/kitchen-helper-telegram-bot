@@ -39,10 +39,12 @@ from house_helper.persistence.base import utcnow
 from house_helper.persistence.database import create_session_factory
 from house_helper.persistence.models import Conversation, Message
 from house_helper.persistence.models import Session as LoginSession
+from house_helper.web import ui
 from house_helper.web.app import create_app
 from house_helper.web.settings import WebSettings
 from tests import backend_support
 from tests.auth_support import auth_settings, seed_user
+from tests.continuity_support import key as continuity_key
 
 NODE = shutil.which("node")
 JOURNEYS = Path(__file__).parent / "js" / "integration_journeys.js"
@@ -90,7 +92,7 @@ def _free_port() -> int:
 
 
 class LiveServer:
-    def __init__(self, directory: Path, database) -> None:
+    def __init__(self, directory: Path, database, *, continuity=None) -> None:
         self.port = _free_port()
         self.origin = f"http://127.0.0.1:{self.port}"
         # R2-02: the server and this harness share the selected backend's database, and the
@@ -105,7 +107,11 @@ class LiveServer:
         self.backend = LiveBackend()
         self.lost_acknowledgements: set[str] = set()
         app = create_app(
-            WebSettings(database_url=self.url, auth=auth_settings(self.origin)),
+            WebSettings(
+                database_url=self.url,
+                auth=auth_settings(self.origin),
+                session_continuity=continuity,
+            ),
             chat_backend=self.backend,
         )
         self.app = app
@@ -193,6 +199,22 @@ def live(tmp_path_factory, database_backend):
         yield server
     finally:
         server.stop()  # the server first, then the database it used
+        database.close()
+
+
+@pytest.fixture(scope="module")
+def live_continuity(tmp_path_factory, database_backend):
+    """The real application over real HTTP with independent session-continuity key material."""
+    directory = tmp_path_factory.mktemp("live_continuity")
+    database = backend_support.untrack(
+        database_backend.new_database(schema="migrations", tmp_path=directory)
+    )
+    server = LiveServer(directory, database, continuity=continuity_key())
+    server.start()
+    try:
+        yield server
+    finally:
+        server.stop()
         database.close()
 
 
@@ -351,3 +373,387 @@ def test_a_browser_style_post_from_this_origin_works_and_one_from_another_is_ref
     assert post(live.origin) == 201
     assert post("https://evil.example.test") == 403
     assert post("null") == 403  # an Origin of "null" is refused, which is why the page never changes the fetch mode
+
+
+# --- PP-01-A2-3 WP-2: paired assets and continuity client over real HTTP --------------------
+
+def test_the_shell_carries_the_paired_generation_and_the_new_assets_over_real_http(live):
+    generation = ui.asset_generation()
+    status, headers, body = _get(live, "/")
+    assert status == 200
+    html = body.decode("utf-8")
+    assert f'data-asset-generation="{generation}"' in html
+    for name in ("identity.js", "storage.js", "chat-logic.js", "app.js"):
+        tag = f'<script src="/static/{name}?v={generation}"></script>'
+        assert tag in html, name
+    assert html.index("/static/identity.js") < html.index("/static/storage.js") < html.index("/static/chat-logic.js") < html.index("/static/app.js")
+    for name in ("identity.js", "storage.js"):
+        status, headers, content = _get(live, f"/static/{name}")
+        assert status == 200 and headers["content-type"] == "text/javascript; charset=utf-8"
+        assert content == (Path(__file__).parent.parent / "house_helper" / "web" / "static" / name).read_bytes()
+
+
+_CONFORMANCE_SCRIPT = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const payload = JSON.parse(fs.readFileSync(0, "utf8"));
+const Identity = require(payload.identityPath);
+const TOKEN = "string-v1-continuity";
+const { base, cookie, userId, marker } = payload;
+
+function headersFor(method, key, hasBody) {
+  const headers = {
+    Accept: "application/json",
+    Cookie: cookie,
+    "X-HH-Identity-Format": TOKEN,
+    "X-Expected-User": userId,
+    "X-HH-Session-Continuity": marker,
+  };
+  if (method !== "GET") {
+    headers.Origin = base;
+  }
+  if (key) {
+    headers["Idempotency-Key"] = key;
+  }
+  if (hasBody) {
+    headers["Content-Type"] = "application/json";
+  }
+  return headers;
+}
+
+async function call(method, path, body, key, extraHeaders) {
+  const hasBody = body !== undefined && body !== null;
+  const headers = Object.assign(headersFor(method, key, hasBody), extraHeaders || {});
+  const init = { method, headers, redirect: "error" };
+  if (hasBody) {
+    init.body = JSON.stringify(Object.assign({ identity_format: TOKEN }, body));
+  }
+  const response = await fetch(base + path, init);
+  const text = await response.text();
+  let json = null;
+  try {
+    json = text === "" ? null : JSON.parse(text);
+  } catch (ignored) {
+    json = null;
+  }
+  return {
+    status: response.status,
+    headers: { get: (name) => response.headers.get(name) },
+    json,
+  };
+}
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value));
+}
+
+(async () => {
+  // Capability read in the continuity form: applied confirmation and exact DTO.
+  const capability = await call("GET", "/api/conversations?limit=1");
+  assert.equal(capability.status, 200);
+  assert.equal(capability.headers.get("X-HH-Identity-Format-Applied"), TOKEN);
+  assert.ok(Identity.decodeConversationList(capability.json));
+
+  // Conversation create and turn submission with the JSON root guard.
+  const made = await call("POST", "/api/conversations", {});
+  assert.equal(made.status, 201, JSON.stringify(made.json));
+  assert.equal(made.headers.get("X-HH-Identity-Format-Applied"), TOKEN);
+  const conversation = Identity.decodeConversation(made.json);
+  assert.ok(conversation);
+  const cid = conversation.id;
+  const turn = await call("POST", `/api/conversations/${cid}/messages`, { text: "борщ" }, "web-conf-1");
+  assert.equal(turn.status, 201, JSON.stringify(turn.json));
+  const decodedTurn = Identity.decodeTurnResponse(turn.status, turn.json, turn.headers, cid);
+  assert.ok(decodedTurn, JSON.stringify(turn.json));
+  const assistantId = decodedTurn.assistant.id;
+  assert.equal(typeof assistantId, "string");
+
+  // Recipe Read: the canonical six fields; default omits measure members; opt-in shapes;
+  // the measures/source_glass_ml refusal distinction.
+  const recipePath = `/api/conversations/${cid}/messages/${assistantId}/recipes/0`;
+  const recipe = await call("GET", recipePath);
+  assert.equal(recipe.status, 200, JSON.stringify(recipe.json));
+  assert.ok(Identity.decodeRecipeRead(recipe.json, cid, assistantId, 0, false));
+  assert.equal(Object.prototype.hasOwnProperty.call(recipe.json, "measures"), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(recipe.json, "measures_status"), false);
+  const recipeWithMeasures = clone(recipe.json);
+  recipeWithMeasures.measures = null;
+  assert.equal(Identity.decodeRecipeRead(recipeWithMeasures, cid, assistantId, 0, false), null);
+  const recipeBadId = clone(recipe.json);
+  recipeBadId.message_id = "0" + recipe.json.message_id;
+  assert.equal(Identity.decodeRecipeRead(recipeBadId, cid, assistantId, 0, false), null);
+  const recipeStringPosition = clone(recipe.json);
+  recipeStringPosition.position = "0";
+  assert.equal(Identity.decodeRecipeRead(recipeStringPosition, cid, assistantId, 0, false), null);
+  const recipeExtra = clone(recipe.json);
+  recipeExtra.extra = 1;
+  assert.equal(Identity.decodeRecipeRead(recipeExtra, cid, assistantId, 0, false), null);
+
+  const badMeasure = await call("GET", `${recipePath}?measures=1&source_glass_ml=abc`);
+  assert.equal(badMeasure.status, 400);
+  assert.equal(badMeasure.json.detail, "invalid_measure");
+  const repeatedMeasure = await call("GET", `${recipePath}?measures=1&measures=2`);
+  assert.equal(repeatedMeasure.status, 400);
+  assert.equal(repeatedMeasure.json.detail, "invalid_query");
+  const repeatedGlass = await call("GET", `${recipePath}?measures=1&source_glass_ml=500&source_glass_ml=600`);
+  assert.equal(repeatedGlass.status, 400);
+  assert.equal(repeatedGlass.json.detail, "invalid_measure");
+  // Without the opt-in source_glass_ml is not interpreted at all.
+  const ignoredGlass = await call("GET", `${recipePath}?source_glass_ml=abc`);
+  assert.equal(ignoredGlass.status, 200);
+  assert.ok(Identity.decodeRecipeRead(ignoredGlass.json, cid, assistantId, 0, false));
+  // With a valid opt-in the response carries measures and measures_status.
+  const optIn = await call("GET", `${recipePath}?measures=1`);
+  assert.equal(optIn.status, 200, JSON.stringify(optIn.json));
+  assert.ok(Identity.decodeRecipeRead(optIn.json, cid, assistantId, 0, true));
+  const brokenOptIn = clone(optIn.json);
+  brokenOptIn.measures_status = "available";
+  brokenOptIn.measures = null;
+  assert.equal(Identity.decodeRecipeRead(brokenOptIn, cid, assistantId, 0, true), null);
+
+  // Favorites: write-F/read-M identity, created pairing, exact detail.
+  const kept = await call("POST", "/api/favorites", {
+    conversation_id: cid,
+    message_id: assistantId,
+    recipe_index: 0,
+  });
+  assert.equal(kept.status, 201, JSON.stringify(kept.json));
+  const favorite = Identity.decodeFavorite(kept.json);
+  assert.ok(favorite);
+  assert.equal(favorite.messageId, assistantId);
+  assert.equal(typeof kept.json.message_id, "string");
+  assert.equal(kept.json.created, true);
+  const numericMessage = clone(kept.json);
+  numericMessage.message_id = Number(kept.json.message_id);
+  assert.equal(Identity.decodeFavorite(numericMessage), null);
+  const favorites = await call("GET", "/api/favorites");
+  assert.equal(favorites.status, 200);
+  assert.ok(Identity.decodeFavoriteList(favorites.json));
+  const favoriteDetail = await call("GET", `/api/favorites/${favorite.id}`);
+  assert.equal(favoriteDetail.status, 200);
+  assert.ok(Identity.decodeFavoriteDetail(favoriteDetail.json, favorite.id));
+  const favoriteDetailExtra = clone(favoriteDetail.json);
+  favoriteDetailExtra.unknown = true;
+  assert.equal(Identity.decodeFavoriteDetail(favoriteDetailExtra, favorite.id), null);
+
+  // Shopping: create (201 created:true) and replay (200 created:false with
+  // Idempotent-Replayed: true), detail, summary, status, item create/edit envelopes.
+  const creationBody = {
+    source: "message",
+    conversation_id: cid,
+    message_id: assistantId,
+    recipe_index: 0,
+    item_states: [{ position: 0, state: "at_home" }],
+  };
+  const created = await call("POST", "/api/shopping-lists", creationBody, "shop-conf-1");
+  assert.equal(created.status, 201, JSON.stringify(created.json));
+  const createdDetail = Identity.decodeShoppingDetail(created.json, true);
+  assert.ok(createdDetail);
+  assert.equal(created.json.created, true);
+  assert.equal(createdDetail.source.kind, "message");
+  assert.equal(createdDetail.source.messageId, assistantId);
+  assert.equal(Object.prototype.hasOwnProperty.call(created.json, "counts"), false);
+  assert.equal(created.headers.get("Idempotent-Replayed"), null);
+  const lid = created.json.id;
+  const replay = await call("POST", "/api/shopping-lists", creationBody, "shop-conf-1");
+  assert.equal(replay.status, 200, JSON.stringify(replay.json));
+  assert.equal(replay.headers.get("Idempotent-Replayed"), "true");
+  assert.equal(replay.json.created, false);
+  assert.ok(Identity.decodeShoppingDetail(replay.json, true));
+  const createdWithCounts = clone(created.json);
+  createdWithCounts.counts = { total: 0, unchecked: 0, at_home: 0, purchased: 0 };
+  assert.equal(Identity.decodeShoppingDetail(createdWithCounts, true), null);
+  const createdNumericSource = clone(created.json);
+  createdNumericSource.source.message_id = Number(created.json.source.message_id);
+  assert.equal(Identity.decodeShoppingDetail(createdNumericSource, true), null);
+  const createdMixedSource = clone(created.json);
+  createdMixedSource.source.favorite_id = favorite.id;
+  assert.equal(Identity.decodeShoppingDetail(createdMixedSource, true), null);
+  const createdMissingCreated = clone(created.json);
+  delete createdMissingCreated.created;
+  assert.equal(Identity.decodeShoppingDetail(createdMissingCreated, true), null);
+  const createdWrongCreated = clone(created.json);
+  createdWrongCreated.created = "true";
+  assert.equal(Identity.decodeShoppingDetail(createdWrongCreated, true), null);
+
+  const summary = await call("GET", "/api/shopping-lists");
+  assert.equal(summary.status, 200);
+  assert.ok(Identity.decodeShoppingList(summary.json));
+  const badSummary = clone(summary.json);
+  badSummary.lists[0].source = { kind: "message" };
+  assert.equal(Identity.decodeShoppingList(badSummary), null);
+
+  const detail = await call("GET", `/api/shopping-lists/${lid}`);
+  assert.equal(detail.status, 200, JSON.stringify(detail.json));
+  assert.ok(Identity.decodeShoppingDetail(detail.json, false));
+  assert.equal(Object.prototype.hasOwnProperty.call(detail.json, "created"), false);
+  const detailWithCreated = clone(detail.json);
+  detailWithCreated.created = false;
+  assert.equal(Identity.decodeShoppingDetail(detailWithCreated, false), null);
+  const detailNoSource = clone(detail.json);
+  delete detailNoSource.source;
+  assert.equal(Identity.decodeShoppingDetail(detailNoSource, false), null);
+
+  const added = await call("POST", `/api/shopping-lists/${lid}/items`, { name: "соль", amount: null });
+  assert.equal(added.status, 201, JSON.stringify(added.json));
+  const item = Identity.decodeShoppingItem(added.json);
+  assert.ok(item);
+  assert.equal(item.amount, null);
+  const iid = item.id;
+  const badItem = clone(added.json);
+  badItem.position = String(added.json.position);
+  assert.equal(Identity.decodeShoppingItem(badItem), null);
+  const edited = await call("PATCH", `/api/shopping-lists/${lid}/items/${iid}`, { state: "purchased" });
+  assert.equal(edited.status, 200, JSON.stringify(edited.json));
+  assert.ok(Identity.decodeShoppingItem(edited.json));
+  const badEdited = clone(edited.json);
+  badEdited.state = "lost";
+  assert.equal(Identity.decodeShoppingItem(badEdited), null);
+  const badEditedAmount = clone(edited.json);
+  badEditedAmount.amount = 5;
+  assert.equal(Identity.decodeShoppingItem(badEditedAmount), null);
+
+  const status = await call("PATCH", `/api/shopping-lists/${lid}`, { status: "completed" });
+  assert.equal(status.status, 200, JSON.stringify(status.json));
+  const statusDetail = Identity.decodeShoppingDetail(status.json, false);
+  assert.ok(statusDetail);
+  assert.equal(statusDetail.status, "completed");
+  assert.equal(Object.prototype.hasOwnProperty.call(status.json, "counts"), false);
+  const statusWithCreated = clone(status.json);
+  statusWithCreated.created = false;
+  assert.equal(Identity.decodeShoppingDetail(statusWithCreated, false), null);
+
+  process.stdout.write(JSON.stringify({ ok: true, conversation: cid, list: lid }) + "\n");
+})().catch((error) => {
+  process.stderr.write(String((error && error.stack) || error) + "\n");
+  process.exit(1);
+});
+"""
+
+
+def _run_inline_node(source: str, payload: dict) -> dict:
+    completed = subprocess.run(
+        [NODE, "-e", source],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout
+    return json.loads(completed.stdout.strip().splitlines()[-1])
+
+
+def test_paired_actual_http_server_and_client_exact_decoder_conformance(live_continuity):
+    cookie = live_continuity.sign_in_new_user("wp2 conformance")
+    user_id = str(live_continuity.users["wp2 conformance"])
+    # The marker delivered by the real authenticated /auth/me 200.
+    status, headers, body = _get(live_continuity, "/auth/me", headers={"Cookie": cookie})
+    assert status == 200
+    marker = json.loads(body)["session_continuity"]
+    result = _run_inline_node(
+        _CONFORMANCE_SCRIPT,
+        {
+            "base": live_continuity.origin,
+            "cookie": cookie,
+            "userId": user_id,
+            "marker": marker,
+            "identityPath": str(Path(__file__).parent.parent / "house_helper" / "web" / "static" / "identity.js"),
+        },
+    )
+    assert result["ok"] is True
+
+
+_CLIENT_LIVE_SCRIPT = r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const payload = JSON.parse(fs.readFileSync(0, "utf8"));
+const Logic = require(payload.logicPath);
+
+const data = {};
+const storage = {
+  get length() {
+    return Object.keys(data).length;
+  },
+  key(index) {
+    const keys = Object.keys(data);
+    return index >= 0 && index < keys.length ? keys[index] : null;
+  },
+  getItem(key) {
+    return Object.prototype.hasOwnProperty.call(data, key) ? data[key] : null;
+  },
+  setItem(key, value) {
+    data[key] = String(value);
+  },
+  removeItem(key) {
+    delete data[key];
+  },
+};
+const wrappedFetch = async (input, init = {}) => {
+  const headers = Object.assign({}, init.headers || {});
+  headers.Cookie = payload.cookie;
+  const method = (init.method || "GET").toUpperCase();
+  if (method !== "GET" && method !== "HEAD") {
+    headers.Origin = payload.base;
+  }
+  return fetch(payload.base + input, Object.assign({}, init, { headers }));
+};
+const controller = Logic.createController({
+  fetch: wrappedFetch,
+  storage,
+  crypto: require("node:crypto").webcrypto,
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (id) => clearTimeout(id),
+  now: () => Date.now(),
+  AbortController,
+  assetGeneration: Logic.ASSET_GENERATION,
+  onChange: () => {},
+  announce: () => {},
+});
+
+(async () => {
+  await controller.start();
+  await controller.idle();
+  let view = controller.getView();
+  assert.equal(view.screen, "app", JSON.stringify(view.failure));
+  const state = controller.continuityState();
+  assert.equal(state.active, true);
+  assert.equal(state.gateOpen, true);
+  assert.equal(state.marker, payload.marker);
+  assert.equal(state.unavailable, false);
+  assert.equal(state.confirmedSeq, state.verificationSeq);
+
+  const sent = await controller.send("борщ");
+  assert.equal(sent.ok, true, JSON.stringify(sent));
+  await controller.idle();
+  view = controller.getView();
+  const messages = view.thread.items.filter((item) => item.type === "message");
+  assert.ok(messages.length >= 2, "the turn response was accepted through the exact decoder");
+  assert.ok(messages.every((item) => typeof item.id === "string"), "exact state keeps string ids");
+  assert.equal(controller.continuityState().gateOpen, true);
+  assert.equal(controller.recoveries().length, 0, "the accepted turn resolved its pending record");
+  process.stdout.write(JSON.stringify({ ok: true, ids: messages.map((m) => m.id) }) + "\n");
+  process.exit(0);
+})().catch((error) => {
+  process.stderr.write(String((error && error.stack) || error) + "\n");
+  process.exit(1);
+});
+"""
+
+
+def test_real_http_continuity_client_boots_and_sends_over_the_continuity_form(live_continuity):
+    cookie = live_continuity.sign_in_new_user("wp2 client live")
+    status, headers, body = _get(live_continuity, "/auth/me", headers={"Cookie": cookie})
+    assert status == 200
+    marker = json.loads(body)["session_continuity"]
+    result = _run_inline_node(
+        _CLIENT_LIVE_SCRIPT,
+        {
+            "base": live_continuity.origin,
+            "cookie": cookie,
+            "marker": marker,
+            "logicPath": str(Path(__file__).parent.parent / "house_helper" / "web" / "static" / "chat-logic.js"),
+        },
+    )
+    assert result["ok"] is True
+    assert all(isinstance(value, str) for value in result["ids"])

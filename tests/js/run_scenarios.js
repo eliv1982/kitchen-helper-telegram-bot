@@ -17,7 +17,16 @@ process.env.TZ = args.tz || "UTC";
 
 const assert = require("node:assert/strict");
 const H = require("./harness.js");
-const scenarios = require("./logic_scenarios.js");
+// PP-01-A2-3 WP-2 scenario registration (Scope 6.1 item 14, A3-WP2-AC-19): the new
+// scenario modules are merged into the existing runner entry point so the wrapper in
+// tests/test_web_ui_logic.py discovers and executes them. An unregistered file is not evidence.
+const scenarios = Object.assign(
+  {},
+  require("./logic_scenarios.js"),
+  require("./identity_scenarios.js"),
+  require("./pending_recovery_scenarios.js"),
+  require("./paired_asset_scenarios.js")
+);
 
 const TIMEOUT_MS = 20000;
 

@@ -23,7 +23,9 @@ STATIC = Path(ui.STATIC_DIR)
 APP = (STATIC / "app.js").read_text(encoding="utf-8")
 LOGIC = (STATIC / "chat-logic.js").read_text(encoding="utf-8")
 CSS = (STATIC / "app.css").read_text(encoding="utf-8")
-SCRIPTS = {"app.js": APP, "chat-logic.js": LOGIC}
+IDENTITY = (STATIC / "identity.js").read_text(encoding="utf-8")
+STORAGE = (STATIC / "storage.js").read_text(encoding="utf-8")
+SCRIPTS = {"app.js": APP, "chat-logic.js": LOGIC, "identity.js": IDENTITY, "storage.js": STORAGE}
 
 
 def code_of(source: str) -> str:
@@ -65,8 +67,10 @@ def test_text_reaches_the_page_only_as_text_nodes():
 def test_the_only_storage_is_session_storage_and_only_the_page_touches_it_and_the_logic_is_given_it():
     assert "sessionStorage" in code_of(APP)
     assert "sessionStorage" not in code_of(LOGIC)  # the logic only uses the storage it is handed
-    assert "hh.pending.v1" in LOGIC
-    # What the record may hold is the key's five short names (the scenarios check the values).
+    assert "sessionStorage" not in code_of(IDENTITY)
+    assert "sessionStorage" not in code_of(STORAGE)
+    assert "hh.pending.v1" in STORAGE and "hh.pending.v1" in LOGIC
+    # What the legacy record may hold is the key's five short names (the scenarios check the values).
     assert 'c: record.conversationId, k: record.key, t: record.text, b: record.baseline, at: record.at' in LOGIC
 
 
@@ -134,8 +138,10 @@ def test_the_user_id_is_kept_to_tell_whose_page_it_is_and_is_never_sent():
     assert "var body = { conversation_id: conversationId, message_id: messageId };" in code
     assert "body.recipe_index = recipeIndex;" in code
     assert "function editBody(draft, kind, version)" in code
-    # One key for a message, one for a shopping list: each frozen with the request it stands for.
-    assert "Idempotency-Key" in code and code.count('"Idempotency-Key"') == 2
+    # One key for a message, and the keyed writes/reads: each frozen with the request it
+    # stands for (the message attempt, the shopping creation and its deliberate same-key
+    # recovery, and the exact-only turn-status lookup).
+    assert "Idempotency-Key" in code and code.count('"Idempotency-Key"') == 4
 
 
 # --- the shell and the script agree about the ids -----------------------------------------------------------------
@@ -545,3 +551,49 @@ def test_the_long_telegram_text_is_open_until_the_account_is_linked_and_the_read
     assert "explanationOpen = null;" in APP
     # The text itself is the same as before: it is not shortened, nor made a separate consent.
     assert "Что происходит с данными" in ui.render_shell(telegram=True, email=True)
+
+
+# --- PP-01-A2-3 WP-2: paired assets, generation and attachment reset --------------------------
+
+def test_the_shell_and_every_script_carry_the_same_paired_asset_generation():
+    import hashlib
+
+    generation = ui.asset_generation()
+    assert len(generation) == 32 and all(c in "0123456789abcdef" for c in generation)
+    # The deterministic digest is over the four scripts with their own generation lines
+    # removed; whitespace-only lines do not affect it.
+    digest = hashlib.sha256()
+    for name in ("identity.js", "storage.js", "chat-logic.js", "app.js"):
+        text = (STATIC / name).read_text(encoding="utf-8")
+        lines = [l for l in text.splitlines() if l.strip() and "var ASSET_GENERATION = " not in l]
+        digest.update((name + "\n").encode("utf-8"))
+        digest.update("\n".join(lines).encode("utf-8"))
+        digest.update(b"\n")
+    assert digest.hexdigest()[:32] == generation
+    for name in ("identity.js", "storage.js", "chat-logic.js", "app.js"):
+        text = (STATIC / name).read_text(encoding="utf-8")
+        assert f'var ASSET_GENERATION = "{generation}";' in text, name
+    html = ui.render_shell(telegram=True, email=True)
+    assert f'data-asset-generation="{generation}"' in html
+    for name in ("identity.js", "storage.js", "chat-logic.js", "app.js"):
+        assert f'<script src="/static/{name}?v={generation}"></script>' in html, name
+    order = [html.index(f'<script src="/static/{name}?v={generation}"></script>') for name in ("identity.js", "storage.js", "chat-logic.js", "app.js")]
+    assert order == sorted(order)
+    # The published static names include the two new modules.
+    assert ui.ASSETS["identity.js"] == "text/javascript; charset=utf-8"
+    assert ui.ASSETS["storage.js"] == "text/javascript; charset=utf-8"
+
+
+def test_the_page_removes_stale_attachment_dom_and_ignores_late_callbacks():
+    app = code_of(APP)
+    assert "function invalidateAttachmentDom()" in app
+    assert "photoToken !== photoGeneration" in app
+    assert "photo.suppressed === true" in app
+    assert "photo.isConnected === false" in app
+    assert "invalidateAttachmentDom();" in app
+    assert "lastViewGeneration !== view.generation" in app
+    # Audit F7: app.js's own generation constant is part of the paired validation.
+    assert "ASSET_GENERATION === Logic.ASSET_GENERATION" in app
+    # The photo element is built with the server's validated url and no continuity header.
+    assert 'h("img", { class: "msg-photo", src: item.photo.url' in APP
+    assert not re.search(r"attachments[^\n]*X-HH-Session-Continuity", app)

@@ -551,6 +551,11 @@ function makeEnv(options = {}) {
   const net = new Net();
   const storage = options.storage || new Storage();
   const crypto = options.crypto === undefined ? fakeCrypto() : options.crypto;
+  // Regression-maintenance compatibility for the historical scenarios that exercise the
+  // legacy/legacy artifact pair: they get markerless legacy behaviour unless a scenario
+  // explicitly asks for the current fail-closed client with { legacyClient: false }. The
+  // current page never passes legacyClient, so its default is fail-closed.
+  const legacyMode = { value: options.legacyClient !== false };
   // Whoever signs in has no favorites unless a scenario says so (a later route is asked first).
   net.route("GET", "/api/favorites", favoritesBody([]));
   // ...and a plain profile: one active Telegram identity, the normal text size.
@@ -569,6 +574,11 @@ function makeEnv(options = {}) {
     AbortController,
     maxLength: options.maxLength,
     structuredRecipes: options.structuredRecipes === true,
+    legacyClient: () => legacyMode.value,
+    assetGeneration:
+      Object.prototype.hasOwnProperty.call(options, "assetGeneration")
+        ? options.assetGeneration
+        : Logic.ASSET_GENERATION,
     onChange: () => {
       changes.count++;
     },
@@ -590,6 +600,9 @@ function makeEnv(options = {}) {
     },
     // The server of a signed-in person: who they are, their conversations, each one's history.
     signedIn(conversations = [], histories = {}) {
+      if (options.legacyClient !== false) {
+        legacyMode.value = true;
+      }
       net.route("GET", "/auth/me", me());
       net.route("GET", "/api/conversations", listBody(conversations));
       for (const c of conversations) {

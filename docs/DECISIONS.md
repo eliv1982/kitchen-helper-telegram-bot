@@ -955,6 +955,51 @@ The Owner accepted the fingerprinted KHD-77 U-17 Server Foundation candidate, wi
 - **Documentary-only closure:** this entry records acceptance; it performs no tests, CI, repeated audit, commit or push, and makes no production, deployment or release claim.
 - **KHD-78 is an index label for an actual acceptance:** it records the Owner and Teya acceptance of 2026-12-24 and creates no authority beyond it; KHD-75, KHD-76 and KHD-77 are unchanged.
 
+## Owner decision — PP-01-A2-3 WP-2 Client Identity Foundation candidate acceptance (Owner and Teya, 2026-12-25)
+
+The Owner accepted the fingerprinted WP-2 R3 Client Identity Foundation candidate, with Teya technical acceptance, on 2026-12-25. The accepted candidate is the uncommitted working tree on `main` @ `12773c341d729e12c7b23aae3fc883b4a01fa1a4`. CI #119 PASS on that baseline is the supplied pre-implementation result. This entry is documentary registration only; no tests, CI, repeated audit, commit, push or production change were performed for it.
+
+| ID | Decision | Status |
+|---|---|---|
+| **KHD-79** | **PP-01-A2-3 WP-2 Client Identity Foundation — Owner and Teya acceptance of the fingerprinted R3 candidate.** (1) The Owner accepts, with Teya technical acceptance, the WP-2 R3 candidate on baseline `main` @ `12773c341d729e12c7b23aae3fc883b4a01fa1a4`. (2) **Accepted candidate:** 16 files; UTF-8 manifest with LF endings and a final LF; manifest SHA-256 `273666033a379854290c79829b1a1c4fb5794c93d2758f2f40206e3059c7c5f3`; paired `ASSET_GENERATION` `437cc3806a16c5cf52ceac1b161d1a7f`; continuity form `string-v1-continuity`. The fingerprint matched 16/16 before runtime qualification (`2026-12-25T12:14:36.664674+03:00`) and after (`2026-12-25T12:35:03.011446+03:00`). (3) **Findings:** F1–F10 are **CLOSED**. Original severities: F1–F3 CRITICAL; F4–F9 MAJOR; F10 MINOR. Closure path: original Codex audit REJECT; R1 closed F1/F2/F6/F9/F10; R2 closed F7; independent Cursor R3 QA closed F3/F4/F5 after Codex R3 verification aborted under `cyber_policy`; runtime qualification closed F8 PASS. (4) **Runtime qualification:** PASS on 2026-12-25 against actual artifacts legacy `1f65a4bf7a25b0cde00e270cccd615f94871ad48`, string-v1 `2a88c3a27ba6b8f48df7db771ee989f539d00523`, rollback `cd32408e8496c4ba05ff378a110c34257ba6ad84` and continuity server HEAD plus the WP-2 client, on disposable SQLite. All specified artifact-matrix, mixed-client, backend-switch, Level 2 cleanup and browser attachment cases passed. (5) **Allowlist exceptions:** all five approved bounded exceptions outside frozen Scope Lock §6.4 are accepted: `tests/js/dom_scenarios.js`; `tests/test_web_ui.py`; `tests/js/harness.js`; `tests/js/integration_journeys.js`; `docs/architecture/PP-01-A2-3_WP-2_Runtime_Verification_Cases.md`. The frozen Scope Lock is not amended. (6) **Limitations:** native iPhone Safari and physical screen-reader coverage remain deferred; qualification used the Cursor IDE Chromium/Electron browser on HTTP localhost; disposable SQLite, not production PostgreSQL; the candidate-bound runtime-cases document remains historically NOT RUN / OUTSTANDING. (7) **Boundaries:** acceptance is of the WP-2 client candidate only. WP-3 is not authorized. The candidate is not committed, pushed, CI-run or deployed. Production remains `cd32408e8496c4ba05ff378a110c34257ba6ad84`, schema 0014, migration 0015 unapplied. All seven release gates remain preserved and open. KHD-75, KHD-76, KHD-77 and KHD-78 are unchanged. Subsequent KHD-79 documentary registration changes only `docs/DECISIONS.md`, `docs/STATUS.md` and the new acceptance record; all 16 candidate files remain byte-identical to the accepted hashes. | **ACCEPTED — Owner and Teya accepted 2026-12-25; WP-2 R3 candidate; F1–F10 CLOSED; runtime qualification PASS; all seven release gates preserved and open; Production unchanged** |
+
+### Accepted findings, exceptions and evidence
+
+- **Accepted findings (F1–F10 CLOSED):** F1 fail-closed markerless/malformed-marker bootstrap and no dispatchable v1 restoration; F2 no automatic ordinary-turn POST resend; F3 continuity verification, private-data visibility, batch release and cross-generation isolation, including the later capability-probe race; F4 expiry, logout/auth-loss cleanup and `server_key` dispatch-boundary semantics, including partial 401 handling; F5 recovery actions, disclosures, fresh-key abandonment and deliberate Shopping recovery, including the aged Shopping AC-11 disclosure; F6 exact HTTP status/`created`/replay combinations; F7 `app.js` generation validation, including omitted generation fail-closed against baseline `app.js`; F8 actual mixed-artifact and real-browser evidence; F9 frozen five-code UI exemption restored; F10 legacy Shopping DELETE mock corrected to `shopping_list_not_found`.
+- **Five approved bounded allowlist exceptions:** (1) `tests/js/dom_scenarios.js` — original loader/assertion maintenance, later expanded for the historical compatibility seam and F7/recovery cases; (2) `tests/test_web_ui.py` — script URL/order only; (3) `tests/js/harness.js` — markerless historical fixtures via the compatibility seam; (4) `tests/js/integration_journeys.js` — the same seam for HTTP journeys; (5) `docs/architecture/PP-01-A2-3_WP-2_Runtime_Verification_Cases.md` — bounded runtime-cases documentation. None of these paths is on frozen Scope Lock §6.4. The exceptions do not amend the Scope Lock.
+- **Runtime evidence:** sanitized qualification evidence is preserved outside Git at `C:\Users\eliv\Pet_Projects\house_helper-wp2-evidence\2026-12-25` (evidence-manifest SHA-256 `252b721e5254131fd55801cc45c71c941948c02cf3e662e8d5e8b78859fd884c`). Raw HARs, credentials, session tokens, continuity key material and the disposable database are not in Git.
+- **16/16 candidate fingerprint verification:** all 16 accepted files matched the R3 hashes before and after runtime qualification. The exact accepted SHA-256 hashes are recorded in [`docs/architecture/PP-01-A2-3_WP-2_Acceptance_Record_2026-12-25.md`](architecture/PP-01-A2-3_WP-2_Acceptance_Record_2026-12-25.md).
+
+**Accepted R3 candidate hashes (SHA-256, 16/16):**
+
+| File | Accepted SHA-256 |
+|---|---|
+| `docs/architecture/PP-01-A2-3_WP-2_Runtime_Verification_Cases.md` | `5b19762d2c83bd1342cc8e139fec69daf75a795547de42e8d25ff2f02fa278f2` |
+| `house_helper/web/static/app.js` | `3198ee5ddd20aa4bdefee248b795c704861d997c306ac8e8371795ccc642b02f` |
+| `house_helper/web/static/chat-logic.js` | `d087488653dd65dd9f81cd8e7efb3d1f824be9cac0e6f8f5c0503e41b1bbb2ad` |
+| `house_helper/web/static/identity.js` | `b0970f4380a9c1187c727be81fd0fdff939c54b1d1a4d72e02edf53489e6ffd1` |
+| `house_helper/web/static/storage.js` | `ac2c3ac3722b4254bf3b00d3c6f4d8abf79afee506570535b27440096dc6949f` |
+| `house_helper/web/ui.py` | `0ff61f8a7dc7c9337ac6f7b868c42ef4c7eaef0240180aa7b461ef0d16fbfc6f` |
+| `tests/js/dom_scenarios.js` | `87887c48df3855b0f6651dcd3447082ebf18a35decd92c4bb704a6fd8f292319` |
+| `tests/js/harness.js` | `6546b7e3ea3c7f2fabae6c4316fd7d29be61170c0f06e92ad52bc7e879cc1a15` |
+| `tests/js/identity_scenarios.js` | `05c5cb2dac7852fc469d9be29330035fca8d47917019c9381f0cf4717d983fb6` |
+| `tests/js/integration_journeys.js` | `a93920b9ebbe385fb18261ff469b80ffca9637f5f645d216c8c59611eeea85e8` |
+| `tests/js/paired_asset_scenarios.js` | `619a610beaeb049580cb7d61125ad59e2e6af0005b013cd1aad1a8d2c23a341b` |
+| `tests/js/pending_recovery_scenarios.js` | `65fc37d538a12efd9136e71af913b7da202bbfe187205547dfd6a3c2215b2b55` |
+| `tests/js/run_scenarios.js` | `99e901023a5feacb24d8ba58c1cdb3cd0e85a5c18f2c992b373f0e45442e403f` |
+| `tests/test_web_ui.py` | `953ae429fa57c979e45be12cc4b6989d3f0fc89561f6fe715455bc81fd14a1c7` |
+| `tests/test_web_ui_assets.py` | `9ef4f761804008371c3b789e2fe84a2b6a2021a1a25c5f98100e424daa477a90` |
+| `tests/test_web_ui_integration.py` | `f89cfb077f16d9dc54c0df3a50ed804b69723f99394122d1b2755e706798e747` |
+
+**Subsequent documentary change:** KHD-79 registration modifies `docs/DECISIONS.md` and `docs/STATUS.md` and adds `docs/architecture/PP-01-A2-3_WP-2_Acceptance_Record_2026-12-25.md`. All 16 candidate files remain byte-identical to the accepted hashes above.
+
+### Why / alternatives / boundaries
+
+- **Acceptance is bounded to the fingerprinted WP-2 client candidate:** KHD-79 accepts the WP-2 R3 evidence and candidate only; it does not authorize WP-3 or any later work package.
+- **Evidence classes are kept distinct:** independent audit and remediation, R3 QA, fingerprint checks and actual-artifact/browser runtime qualification are recorded separately. Scripted scenarios are not treated as runtime PASS.
+- **Documentary-only closure:** this entry records acceptance; it performs no tests, CI, repeated audit, commit or push, and makes no production, deployment or release claim.
+- **KHD-79 is an index label for an actual acceptance:** it records the Owner and Teya acceptance of 2026-12-25 and creates no authority beyond it; KHD-75, KHD-76, KHD-77 and KHD-78 are unchanged.
+
 ## Change discipline
 
 Add a new decision (date, rationale, alternatives and approval source) only after an actual decision. For a change to an earlier decision, reference its ID and record the replacement instead of silently rewriting history. Link full Stage 2A/2B originals when recovered.

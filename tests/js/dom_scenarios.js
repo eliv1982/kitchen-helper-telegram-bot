@@ -12,12 +12,15 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const H = require("./harness.js");
+const W = require("./identity_scenarios.js").__helpers;
 const { parseShell } = require("./fake_dom.js");
 
 const { Logic, CONV_A, CONV_B, CONV_C, flush, json, text, fail, conversation, listBody, message, historyBody, turnBody, apiError, me, notAuthenticated, iso } = H;
 
 const STATIC = path.join(__dirname, "..", "..", "house_helper", "web", "static");
 const APP_SOURCE = fs.readFileSync(path.join(STATIC, "app.js"), "utf8");
+const IDENTITY_SOURCE = fs.readFileSync(path.join(STATIC, "identity.js"), "utf8");
+const STORAGE_SOURCE = fs.readFileSync(path.join(STATIC, "storage.js"), "utf8");
 const LOGIC_SOURCE = fs.readFileSync(path.join(STATIC, "chat-logic.js"), "utf8");
 
 const scenarios = {};
@@ -347,9 +350,9 @@ function realisticScroll(doc, { viewport = 300 } = {}) {
 
 async function open(
   configure = (env) => env.signedIn([]),
-  { narrow = false, shell = shellHtml, structured = false, confirm = undefined, prepare = undefined } = {}
+  { narrow = false, shell = shellHtml, structured = false, confirm = undefined, prepare = undefined, appSource = APP_SOURCE, storage = undefined } = {}
 ) {
-  const env = H.makeEnv({ structuredRecipes: structured });
+  const env = H.makeEnv({ structuredRecipes: structured, storage: storage });
   configure(env);
   const doc = parseShell(shell);
   if (structured) {
@@ -392,8 +395,20 @@ async function open(
   sandbox.window = sandbox;
   sandbox.self = sandbox;
   const context = vm.createContext(sandbox);
+  // PP-01-A2-3 WP-2: the shell loads identity.js and storage.js before chat-logic.js and
+  // app.js (the paired asset generation); the DOM harness runs the same four scripts.
+  vm.runInContext(IDENTITY_SOURCE, context, { filename: "identity.js" });
+  vm.runInContext(STORAGE_SOURCE, context, { filename: "storage.js" });
   vm.runInContext(LOGIC_SOURCE, context, { filename: "chat-logic.js" });
-  vm.runInContext(APP_SOURCE, context, { filename: "app.js" });
+  // Historical DOM regression scenarios run the legacy/legacy artifact pair (their fake
+  // server answers /auth/me without a continuity marker); the explicit legacyClient test
+  // seam is NOT present in the production app.js (which fails closed on a markerless
+  // /auth/me). New continuity behaviour is covered by the Node scenarios.
+  const domAppSource = appSource.replace(
+    "structuredRecipes: structuredRecipes,",
+    "structuredRecipes: structuredRecipes,\n    legacyClient: true,"
+  );
+  vm.runInContext(domAppSource, context, { filename: "app.js" });
   const page = {
     env,
     doc,
@@ -633,7 +648,7 @@ scenario("hostile_text_is_only_ever_shown_as_text", async () => {
   }
   assert_script_wrote_only_fedya_sources(page);
   assert_only_decorative_images(page, { welcome: false });
-  assert.equal(page.doc.root.byTag("script").length, 2, "only the two the server wrote");
+  assert.equal(page.doc.root.byTag("script").length, 4, "only the four the server wrote");
 });
 
 scenario("paragraphs_are_kept_and_nothing_else_is_made_of_the_text", async () => {
@@ -2560,7 +2575,7 @@ scenario("the_script_never_sets_a_handler_a_style_a_link_or_an_address_on_anythi
   }
   assert_script_wrote_only_fedya_sources(page);
   assert_only_expected_images(page, { welcome: true });
-  assert.deepEqual(page.doc.root.byTag("script").length, 2);
+  assert.deepEqual(page.doc.root.byTag("script").length, 4);
 });
 
 scenario("the_view_has_everything_the_page_reads", async () => {
@@ -2758,7 +2773,7 @@ scenario("the_text_of_a_recipe_stays_text_whatever_it_contains", async () => {
   const body = page.el("recipe-body");
   assert.ok(body.textContent.includes("<script>alert(2)</script>"));
   assert.deepEqual(["img", "script", "svg", "a", "iframe"].map((tag) => body.byTag(tag).length), [0, 0, 0, 0, 0]);
-  assert.equal(page.doc.root.byTag("script").length, 2, "only the page's own two scripts");
+  assert.equal(page.doc.root.byTag("script").length, 4, "only the page's own four scripts");
 });
 
 scenario("a_recipe_is_chosen_from_the_list_and_on_a_narrow_screen_the_drawer_closes", async () => {
@@ -3125,7 +3140,7 @@ scenario("telegram_panel_a_name_is_text_and_never_markup", async () => {
   assert.equal(page.el("telegram-text").byTag("img").length, 0);
   assert_only_decorative_images(page, { welcome: false });
   assert_script_wrote_only_fedya_sources(page);
-  assert.equal(page.doc.root.byTag("script").length, 2);
+  assert.equal(page.doc.root.byTag("script").length, 4);
   assert.deepEqual(page.doc.attributeLog.filter(([, name]) => name === "href"), []);
 });
 
@@ -5523,7 +5538,7 @@ scenario("a_profile_name_and_address_are_text_not_markup", async () => {
   assert.equal(page.el("profile-body").byTag("img").length, 0);
   assert_only_decorative_images(page, { welcome: true });
   assert_script_wrote_only_fedya_sources(page);
-  assert.equal(page.doc.root.byTag("script").length, 2, "only the two the server wrote");
+  assert.equal(page.doc.root.byTag("script").length, 4, "only the four the server wrote");
 
   page.el("profile-body").buttons(Logic.TEXT.profileEdit)[0].click();
   await page.settle();
@@ -8600,6 +8615,149 @@ scenario("reopening_the_card_draws_the_mass_hint_once", async () => {
   await page.settle();
   await page.settle();
   assert.equal(massHints(page).length, 1);
+});
+
+scenario("a_mismatched_app_script_generation_fails_before_any_request_or_mutation", async () => {
+  // PP-01-A2-3 WP-2 OD-05 / audit F7: app.js's own generation constant must match Logic,
+  // Identity, Storage and the shell. Changing only app.js's constant fails closed before
+  // the controller is created: no request at all, the unavailable screen is shown.
+  const tampered = APP_SOURCE.replace(
+    /var ASSET_GENERATION = "[0-9a-f]{32}";/,
+    'var ASSET_GENERATION = "00000000000000000000000000000000";'
+  );
+  assert.notEqual(tampered, APP_SOURCE);
+  const page = await open((env) => env.signedIn([]), { appSource: tampered });
+  assert.equal(page.env.net.log.length, 0, "no request is made by a mismatched app.js");
+  assert.equal(page.visible("screen-unavailable"), true);
+  assert.equal(page.visible("screen-loading"), false);
+  assert.equal(page.el("unavailable-text").textContent, Logic.TEXT.unexpected);
+});
+
+scenario("a_baseline_app_without_generation_fails_closed_before_any_request", async () => {
+  // F7: reproduce the actual baseline app.js dependency shape (no generation constant,
+  // no paired validation, no assetGeneration passed to the controller) against the
+  // current shell and scripts. Generation validation is mandatory in production.
+  let baseline = APP_SOURCE.replace(/  var ASSET_GENERATION = "[0-9a-f]{32}";\n\n/, "");
+  baseline = baseline.replace(/  \/\/ PP-01-A2-3 WP-2 OD-05:[\s\S]*?\n  \}\n\n/, "");
+  baseline = baseline.replace(/\n    assetGeneration: shellGeneration,/, "");
+  assert.equal(baseline.includes("ASSET_GENERATION"), false);
+  assert.equal(baseline.includes("assetGeneration"), false);
+  assert.equal(baseline.includes("assetsPaired"), false);
+  const page = await open(
+    (env) => {
+      W.continuitySignedIn(env, W.MARKERS.A, [H.conversation(CONV_A, 0)]);
+      env.net.route("POST", "/api/conversations", H.apiError(400, "invalid_request"));
+    },
+    { appSource: baseline }
+  );
+  await page.send("test fixture");
+  assert.equal(page.env.net.log.length, 0, "the baseline app with current assets makes no request");
+  assert.equal(page.visible("screen-unavailable"), true);
+  assert.equal(page.el("unavailable-text").textContent, Logic.TEXT.unexpected);
+});
+
+scenario("an_uncertain_ordinary_turn_offers_explicit_abandonment_with_disclosure", async () => {
+  const page = await open((env) => {
+    W.continuitySignedIn(env, W.MARKERS.A, [H.conversation(CONV_A, 0)], {
+      [CONV_A]: W.exactHistoryBody(CONV_A, []),
+    });
+    env.net.route("POST", URL_A, { kind: "fail" });
+    env.net.route("GET", /\/turn-status(\?|$)/, W.exactJson(404, {
+      detail: "turn_not_found",
+      message: "Сведения об этом запросе недоступны: возможно, он уже удален.",
+      retryable: false,
+      correlation_id: "hh-0000000000000d51",
+    }));
+  });
+  await page.send("вопрос");
+  const pending = page.messages().byClass("msg-pending")[0];
+  assert.ok(pending);
+  assert.deepEqual(
+    pending.byTag("button").map((button) => button.textContent),
+    ["Повторить", Logic.TEXT.abandonTurn]
+  );
+  assert.equal(pending.byClass("hint").some((node) => node.textContent === Logic.TEXT.abandonDisclosure), true);
+  pending.buttons(Logic.TEXT.abandonTurn)[0].click();
+  await page.settle();
+  await page.settle();
+  assert.equal(page.messages().byClass("msg-pending").length, 0, "the uncertain turn is abandoned");
+  assert.equal(page.el("composer-input").value, "вопрос", "the text is returned to the composer for a fresh question");
+  assert.equal(page.env.net.requests("POST", URL_A).length, 1, "abandonment sends no POST");
+});
+
+scenario("recovery_panel_resolves_general_markers_and_recovers_restored_shopping", async () => {
+  const storage = new H.Storage();
+  storage.setItem(
+    "hh.v2." + W.MARKERS.A + ".mutations",
+    JSON.stringify({
+      v: 2,
+      kind: "mutation_recovery",
+      records: [
+        {
+          v: 2,
+          kind: "mutation_recovery",
+          owner: H.USER_A,
+          continuity: W.MARKERS.A,
+          resource: { type: "profile" },
+          operation: "profile_update",
+          local_attempt_id: "rec-profile",
+          protocol: "string-v1-continuity",
+          captured_at: H.START + 1000,
+          state: "unresolved",
+        },
+        {
+          v: 2,
+          kind: "mutation_recovery",
+          owner: H.USER_A,
+          continuity: W.MARKERS.A,
+          resource: { type: "shopping_list", list_id: null },
+          operation_key: "shopping-rec",
+          source_identity: { kind: "favorite", favorite_id: H.FAV_1, version: 2 },
+          item_states: [{ position: 5, state: "at_home" }],
+          local_attempt_id: "rec-shopping",
+          protocol: "string-v1-continuity",
+          captured_at: H.START + 1000,
+          state: "unresolved",
+        },
+      ],
+    })
+  );
+  const page = await open(
+    (env) => {
+      W.continuitySignedIn(env, W.MARKERS.A, []);
+      env.net.route("POST", "/api/shopping-lists", W.exactJson(201, {
+        id: H.LIST_1,
+        title: "Список",
+        status: "active",
+        source: { kind: "favorite", favorite_id: H.FAV_1, version: 2 },
+        created_at: H.iso(1),
+        updated_at: H.iso(2),
+        items: [],
+        created: true,
+      }));
+    },
+    { storage }
+  );
+  await page.settle();
+  assert.equal(page.visible("recovery-panel"), true);
+  const items = page.el("recovery-list").byClass("recovery-item");
+  assert.equal(items.length, 2);
+  const profileItem = items.find((item) => item.textContent.includes("Изменение профиля"));
+  assert.ok(profileItem);
+  assert.ok(profileItem.textContent.includes(Logic.TEXT.recoveryMutation));
+  profileItem.buttons(Logic.TEXT.recoveryResolve)[0].click();
+  await page.settle();
+  assert.equal(page.el("recovery-list").byClass("recovery-item").length, 1);
+  const shoppingItem = page.el("recovery-list").byClass("recovery-item")[0];
+  assert.ok(shoppingItem.textContent.includes(Logic.TEXT.recoveryShoppingCreate));
+  shoppingItem.buttons(Logic.TEXT.recoveryRetryShopping)[0].click();
+  await page.settle();
+  await page.settle();
+  assert.equal(page.visible("recovery-panel"), false);
+  const posts = page.env.net.requests("POST", "/api/shopping-lists");
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].headers["idempotency-key"], "shopping-rec");
+  assert.deepEqual(posts[0].body.item_states, [{ position: 5, state: "at_home" }]);
 });
 
 module.exports = { scenarios, useShell, useNoLoginShell };

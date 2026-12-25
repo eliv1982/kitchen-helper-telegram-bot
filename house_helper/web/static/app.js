@@ -12,8 +12,43 @@
 (function () {
   "use strict";
 
+  var ASSET_GENERATION = "437cc3806a16c5cf52ceac1b161d1a7f";
+
   var Logic = window.HouseHelperLogic;
+  var Identity = window.HouseHelperIdentity;
+  var Storage = window.HouseHelperStorage;
   var body = document.body;
+
+  // PP-01-A2-3 WP-2 OD-05: the paired shell/script generation. The shell writes its
+  // generation into <body data-asset-generation>; every script file carries the same
+  // constant. A mismatched bootstrap (an old shell with newer scripts, a newer shell with
+  // an old cached script, a missing module) fails here, before any request or mutation.
+  var shellGeneration = body.getAttribute("data-asset-generation");
+  var assetsPaired = Boolean(
+    Logic &&
+      Logic.ASSET_GENERATION &&
+      ASSET_GENERATION === Logic.ASSET_GENERATION &&
+      Identity &&
+      Identity.ASSET_GENERATION === Logic.ASSET_GENERATION &&
+      Storage &&
+      Storage.ASSET_GENERATION === Logic.ASSET_GENERATION &&
+      shellGeneration === Logic.ASSET_GENERATION
+  );
+  if (!assetsPaired) {
+    var unavailableScreen = document.getElementById("screen-unavailable");
+    var loadingScreen = document.getElementById("screen-loading");
+    var unavailableText = document.getElementById("unavailable-text");
+    if (loadingScreen) {
+      loadingScreen.hidden = true;
+    }
+    if (unavailableScreen) {
+      unavailableScreen.hidden = false;
+    }
+    if (unavailableText) {
+      unavailableText.textContent = (Logic && Logic.TEXT && Logic.TEXT.unexpected) || "";
+    }
+    return;
+  }
 
   function byId(id) {
     return document.getElementById(id);
@@ -93,6 +128,8 @@
     recipeTitle: byId("recipe-title"),
     recipeBody: byId("recipe-body"),
     banner: byId("banner"),
+    recoveryPanel: byId("recovery-panel"),
+    recoveryList: byId("recovery-list"),
     bannerText: byId("banner-text"),
     bannerClose: byId("banner-close"),
     messages: byId("messages"),
@@ -174,6 +211,24 @@
 
   // (A spoken line is set a moment after it is asked for, so that a screen reader notices the change;
   // if the signed-in page has gone by then, it is not set: nothing of it is put back.)
+  // PP-01-A2-3 WP-2 Contract 3.12.1: rendered attachment DOM is removed on any session
+  // generation change, logout, account switch, auth loss or fail-closed transition, and a
+  // late load/error callback of a prior-generation image element is ignored. Only DOM
+  // visibility is controlled here; the browser's HTTP cache is not claimed to be erased.
+  var photoGeneration = 0;
+  var photoNodes = [];
+  function invalidateAttachmentDom() {
+    photoGeneration++;
+    for (var i = 0; i < photoNodes.length; i++) {
+      var node = photoNodes[i];
+      node.suppressed = true;
+      if (node.parentNode) {
+        node.parentNode.removeChild(node);
+      }
+    }
+    photoNodes = [];
+  }
+
   var announceTimer = null;
   function announce(text) {
     if (!text) {
@@ -220,6 +275,7 @@
     },
     maxLength: maxLength,
     structuredRecipes: structuredRecipes,
+    assetGeneration: shellGeneration,
     onChange: scheduleRender,
     announce: announce,
   });
@@ -291,9 +347,14 @@
   // comes back, dropped by any other way out of the held-back screens.
   var heldDraft = null;
 
+  var lastViewGeneration = null;
   function render() {
     var view = controller.getView();
     lastView = view;
+    if (lastViewGeneration !== view.generation) {
+      lastViewGeneration = view.generation;
+      invalidateAttachmentDom();
+    }
     region("screen", { screen: view.screen, notice: view.notice, failure: view.failure, generation: view.generation }, function (data) {
       drawScreens(data);
     });
@@ -369,6 +430,7 @@
         els.chatTitle.textContent = title;
       });
       region("banner", view.banner, drawBanner);
+      region("recovery", view.recovery || [], drawRecovery);
       region("thread", view.thread, function (thread) {
         drawThread(thread, view.currentId);
       });
@@ -560,6 +622,7 @@
         // conversation, the list, the title, every line the signed-in page wrote about them.
         drawn.thread = drawn.list = drawn.banner = drawn.composer = drawn.title = null;
         drawn.chatActions = drawn.chatDelete = null;
+        invalidateAttachmentDom();
         clear(els.messages);
         clear(els.list);
         clear(els.favoriteList);
@@ -617,6 +680,34 @@
     node.hidden = false;
     node.textContent = notice.text;
     node.className = "notice" + (notice.kind === "error" ? " notice-error" : notice.kind === "ok" ? " notice-ok" : "");
+  }
+
+  function drawRecovery(entries) {
+    var recoveryEntries = entries || [];
+    els.recoveryPanel.hidden = recoveryEntries.length === 0;
+    clear(els.recoveryList);
+    recoveryEntries.forEach(function (entry) {
+      var row = h("div", { class: "msg-actions" });
+      if (entry.canRecoverShopping) {
+        row.appendChild(
+          action(entry.recoverLabel || Logic.TEXT.recoveryRetryShopping, "btn-secondary", function () {
+            controller.recoverShoppingCreation(entry.id);
+          })
+        );
+      }
+      row.appendChild(
+        action(entry.resolveLabel || Logic.TEXT.recoveryResolve, "btn-quiet", function () {
+          controller.resolveRecovery(entry.id);
+        })
+      );
+      els.recoveryList.appendChild(
+        h("li", { class: "recovery-item" }, [
+          h("p", { class: "notice", text: entry.label }),
+          h("p", { class: "hint", text: entry.disclosure }),
+          row,
+        ])
+      );
+    });
   }
 
   function drawBanner(banner) {
@@ -3665,8 +3756,16 @@
       // The photo that came with the message. Its address is this site's own route, which the logic checked
       // against a strict pattern (Logic.PHOTO_URL); the server serves it to its owner only.
       var photo = h("img", { class: "msg-photo", src: item.photo.url, alt: "Фото к сообщению", loading: "lazy" });
-      photo.addEventListener("load", keepEnd);
-      photo.addEventListener("error", keepEnd);
+      var photoToken = photoGeneration;
+      var photoSettled = function () {
+        if (photoToken !== photoGeneration || photo.suppressed === true || photo.isConnected === false) {
+          return; // a late event of a prior-generation / removed attachment is ignored
+        }
+        keepEnd();
+      };
+      photo.addEventListener("load", photoSettled);
+      photo.addEventListener("error", photoSettled);
+      photoNodes.push(photo);
       node.appendChild(photo);
     }
     node.appendChild(textBlocks(item.text));
@@ -3711,6 +3810,9 @@
     if (item.correlationId) {
       node.appendChild(h("p", { class: "hint", text: Logic.TEXT.correlation.replace("{id}", item.correlationId) }));
     }
+    if (item.disclosure) {
+      node.appendChild(h("p", { class: "hint", text: item.disclosure }));
+    }
     if (item.actions.length) {
       var actions = h("div", { class: "msg-actions" });
       item.actions.forEach(function (name) {
@@ -3718,6 +3820,12 @@
           actions.appendChild(
             action("Повторить", "btn-primary", function () {
               controller.retry(conversationId);
+            })
+          );
+        } else if (name === "abandon") {
+          actions.appendChild(
+            action(Logic.TEXT.abandonTurn, "btn-quiet", function () {
+              takeBack(conversationId);
             })
           );
         } else if (name === "asnew") {
@@ -3787,6 +3895,7 @@
     if (changedConversation) {
       savedWelcomeTop = null;
     }
+    invalidateAttachmentDom();
     clear(box);
 
     if (thread.status === "loading") {

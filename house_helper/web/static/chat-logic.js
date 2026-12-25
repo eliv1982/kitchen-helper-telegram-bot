@@ -84,14 +84,20 @@
  */
 (function (root, factory) {
   "use strict";
-  var api = factory();
   if (typeof module === "object" && module !== null && module.exports) {
-    module.exports = api;
+    var Identity = require("./identity.js");
+    var Storage = require("./storage.js");
+    module.exports = factory(Identity, Storage);
   } else {
-    root.HouseHelperLogic = api;
+    root.HouseHelperLogic = factory(root.HouseHelperIdentity, root.HouseHelperStorage);
   }
-})(typeof self !== "undefined" ? self : this, function () {
+})(typeof self !== "undefined" ? self : this, function (Identity, Storage) {
   "use strict";
+
+  // The paired asset generation constant (PP-01-A2-3 WP-2 OD-05): the same deterministic
+  // digest ui.py writes into the shell and every script carries. A mismatch between the
+  // shell's generation and the loaded scripts fails before exact mutation.
+  var ASSET_GENERATION = "437cc3806a16c5cf52ceac1b161d1a7f";
 
   // --- constants ----------------------------------------------------------------------
 
@@ -627,6 +633,36 @@
       "список покупок — в разделе «Покупки». Удаленное восстановить нельзя.",
     profileDataProfile:
       "Имя и размер текста хранятся на сервере в вашем профиле.",
+    // PP-01-A2-3 WP-2 F5: minimum user-accessible recovery actions and disclosures.
+    recoveryTitle: "Незавершенные операции",
+    recoveryResolve: "Закрыть отметку",
+    recoveryRetryShopping: "Повторить сохранение списка",
+    abandonTurn: "Отказаться от попытки",
+    abandonDisclosure:
+      "Исход этого сообщения остается неизвестным: оно могло выполниться. " +
+      "После отказа от попытки следующий вопрос отправится с новым ключом.",
+    recoveryPendingAged:
+      "Прошло больше 6 часов. Текст вопроса удален из памяти страницы; возможно, вопрос уже выполнился. " +
+      "Проверьте историю диалога. Новый вопрос в этом диалоге можно отправить после закрытия отметки и с новым ключом.",
+    recoveryBoundTurn:
+      "Вопрос по рецепту не подтвержден. Проверьте статус в диалоге — отметка не подтверждает, выполнен ли запрос.",
+    recoveryBoundAged:
+      "Прошло больше 6 часов. Текст вопроса по рецепту удален из памяти страницы. " +
+      "Отметка не подтверждает, выполнен ли запрос; восстановление по такому ключу недоступно.",
+    recoveryShoppingCreate:
+      "Сохранение списка покупок не подтверждено: список мог быть создан. " +
+      "Повторная попытка отправит тот же запрос с прежним ключом и исходными пунктами; " +
+      "сервер решит, создать список, повторить уже созданный или сообщить о конфликте.",
+    recoveryShoppingCreateAged:
+      "Прошло больше 6 часов: ключ и состав списка удалены из памяти страницы. " +
+      "Возможно, список уже создан. Пока эта отметка не закрыта, создать новый список покупок нельзя. " +
+      "Проверьте раздел «Покупки» и закройте отметку, чтобы снять блокировку.",
+    recoveryMutation:
+      "Исход операции остается неизвестным: она могла выполниться. Проверьте актуальное состояние; " +
+      "подтверждение данных само по себе не доказывает, что операция выполнена.",
+    recoveryAgedMutation:
+      "Срок хранения отметки истек: текст и ключ запроса удалены из памяти. Проверьте актуальное состояние; " +
+      "отметка не подтверждает, выполнилась ли операция.",
   };
 
   // What the server says for each of its error codes (house_helper/web/diagnostics.py).
@@ -730,6 +766,16 @@
     invalid_email: "Введите корректный адрес электронной почты.",
     server_error: "Что-то пошло не так. Попробуйте еще раз чуть позже.",
     storage_unavailable: "Сервис временно недоступен. Попробуйте еще раз чуть позже.",
+  };
+
+  // The two continuity-protocol refusal codes (Contract 5.2-5.3): exact/continuity
+  // catalogue only, deliberately kept out of the legacy CODE_MESSAGES copy. The UI
+  // handling is fixed: session_continuity_mismatch starts a fresh /auth/me with no new
+  // user-facing copy; continuity_unavailable uses the existing generic unavailable
+  // surface. No new UI copy is introduced and the five-code exemption stays unchanged.
+  var CONTINUITY_CODE_MESSAGES = {
+    session_continuity_mismatch: "Сессия изменилась. Обновите страницу.",
+    continuity_unavailable: "Проверка сессии сейчас недоступна. Попробуйте еще раз чуть позже.",
   };
 
   var MONTHS = [
@@ -1496,6 +1542,85 @@
     return typeof value === "string" && members.has(value);
   }
 
+  // --- exact identity helpers (PP-01-A2-3 WP-2) -----------------------------------------
+
+  // A legacy safe-integer identity or an exact canonical decimal string, as its canonical
+  // decimal text; null for anything else. Ordering in exact mode compares canonical
+  // decimals by length then ASCII lexical order (Identity.compare), never with numbers.
+  function idValue(value) {
+    if (typeof value === "number" && isFinite(value) && Math.floor(value) === value && value >= 0 && value <= 9007199254740991) {
+      return String(value);
+    }
+    if (typeof value === "string" && (value === "0" || /^[1-9][0-9]*$/.test(value))) {
+      return value;
+    }
+    return null;
+  }
+
+  function compareIds(left, right) {
+    var a = idValue(left);
+    var b = idValue(right);
+    if (a === null || b === null) {
+      return null;
+    }
+    return Identity.compare(a, b);
+  }
+
+  function isZeroId(value) {
+    return value === 0 || value === "0";
+  }
+
+  // The closed register of Contract 3.12: the 21 covered routes plus GET/PATCH profile.
+  // Attachments, Telegram, auth, healthz and static are deliberately excluded.
+  var CONTINUITY_ROUTES = [
+    ["GET", /^\/api\/conversations$/],
+    ["POST", /^\/api\/conversations$/],
+    ["PATCH", /^\/api\/conversations\/[^/]+$/],
+    ["DELETE", /^\/api\/conversations\/[^/]+$/],
+    ["GET", /^\/api\/conversations\/[^/]+\/messages$/],
+    ["POST", /^\/api\/conversations\/[^/]+\/messages$/],
+    ["GET", /^\/api\/conversations\/[^/]+\/messages\/[^/]+\/recipes\/[^/]+$/],
+    ["GET", /^\/api\/conversations\/[^/]+\/turn-status$/],
+    ["GET", /^\/api\/favorites$/],
+    ["POST", /^\/api\/favorites$/],
+    ["GET", /^\/api\/favorites\/[^/]+$/],
+    ["PATCH", /^\/api\/favorites\/[^/]+$/],
+    ["DELETE", /^\/api\/favorites\/[^/]+$/],
+    ["GET", /^\/api\/shopping-lists$/],
+    ["POST", /^\/api\/shopping-lists$/],
+    ["GET", /^\/api\/shopping-lists\/[^/]+$/],
+    ["PATCH", /^\/api\/shopping-lists\/[^/]+$/],
+    ["DELETE", /^\/api\/shopping-lists\/[^/]+$/],
+    ["POST", /^\/api\/shopping-lists\/[^/]+\/items$/],
+    ["PATCH", /^\/api\/shopping-lists\/[^/]+\/items\/[^/]+$/],
+    ["DELETE", /^\/api\/shopping-lists\/[^/]+\/items\/[^/]+$/],
+    ["GET", /^\/api\/profile$/],
+    ["PATCH", /^\/api\/profile$/],
+  ];
+
+  function isContinuityRoute(method, path) {
+    var name = String(path).split("?")[0];
+    var verb = String(method).toUpperCase();
+    for (var i = 0; i < CONTINUITY_ROUTES.length; i++) {
+      if (CONTINUITY_ROUTES[i][0] === verb && CONTINUITY_ROUTES[i][1].test(name)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // The marker delivered by an authenticated GET /auth/me 200 (Contract 12.4.1): present
+  // and well-formed, absent (markerless older backend) or malformed are distinct outcomes.
+  function readSessionContinuity(body) {
+    if (!isObject(body) || !Object.prototype.hasOwnProperty.call(body, "session_continuity")) {
+      return { state: "absent" };
+    }
+    if (!Identity.isMarker(body.session_continuity)) {
+      return { state: "malformed" };
+    }
+    return { state: "valid", marker: body.session_continuity };
+  }
+
   function parseJson(text) {
     if (typeof text !== "string" || text === "") {
       return { ok: false, value: null };
@@ -1511,10 +1636,21 @@
   // the server made, and (usually) a message. Anything else -- a proxy's HTML, a gateway's JSON
   // -- is not this, and is never read as if it were.
   function readApiError(response) {
+    if (response.unconfirmed === true || response.kind === "blocked" || response.continuityStale === true) {
+      return null;
+    }
     if (!response.jsonOk || !isObject(response.json)) {
       return null;
     }
     var body = response.json;
+    if (response.exact === true) {
+      // Exact/continuity errors carry exact identity fields only (Contract 5.2-5.3); a
+      // malformed identity field or a continuity code with retry fields is not an error
+      // body this client can trust.
+      if (Identity.decodeErrorIdentity(body) === null) {
+        return null;
+      }
+    }
     if (typeof body.detail !== "string" || !CODE_PATTERN.test(body.detail)) {
       return null;
     }
@@ -3855,6 +3991,40 @@
     };
   }
 
+  // The legacy (no negotiation) implementations, kept intact for legacy mode and for the
+  // existing tests. Inside createController the exact-aware wrappers of the same names
+  // delegate here when the page is not in a negotiated exact form.
+  var legacyFns = {
+    classifyMe: classifyMe,
+    classifyRead: classifyRead,
+    classifyCreate: classifyCreate,
+    classifyConversationUpdate: classifyConversationUpdate,
+    classifyMessageSend: classifyMessageSend,
+    classifyRecipeRead: classifyRecipeRead,
+    classifyFavoriteKeep: classifyFavoriteKeep,
+    classifyFavoriteEdit: classifyFavoriteEdit,
+    classifyFavoriteRemove: classifyFavoriteRemove,
+    classifyConversationDelete: classifyConversationDelete,
+    classifyShoppingCreate: classifyShoppingCreate,
+    classifyShoppingWrite: classifyShoppingWrite,
+    normalizeConversation: normalizeConversation,
+    normalizeConversationList: normalizeConversationList,
+    normalizeMessagePage: normalizeMessagePage,
+    normalizeTurn: normalizeTurn,
+    normalizeFavorite: normalizeFavorite,
+    normalizeFavoriteList: normalizeFavoriteList,
+    normalizeFavoriteDetail: normalizeFavoriteDetail,
+    normalizeShoppingItem: normalizeShoppingItem,
+    normalizeShoppingDetail: normalizeShoppingDetail,
+    normalizeShoppingSummary: normalizeShoppingSummary,
+    normalizeShoppingLists: normalizeShoppingLists,
+    normalizeRecipeRead: normalizeRecipeRead,
+    normalizeProfile: normalizeProfile,
+    normalizeTitleMutationResponse: normalizeTitleMutationResponse,
+    readApiError: readApiError,
+    mergeMessages: mergeMessages,
+  };
+
   // --- the controller -------------------------------------------------------------------------------
 
   function createController(deps) {
@@ -3872,6 +4042,744 @@
     // recipes from before it was switched off.
     var structuredRecipes = deps.structuredRecipes === true;
     var store = createPendingStore(deps.storage || null, nowFn);
+
+    // --- PP-01-A2-3 WP-2: exact identity transport, continuity gate and v2 recovery -------
+
+    var storage = deps.storage || null;
+    var gate = Identity.createGate();
+    var storeV2 = Storage.createStore({ storage: storage, now: nowFn });
+    var continuityToken = null; // null until the capability read confirms string-v1-continuity
+    var continuity = {
+      marker: null,
+      capabilityProbed: false,
+      cleanupFailed: false,
+      storageUnavailable: false,
+      negotiationRefused: false, // older/unsupported backend: fail closed, no downgrade
+      guardUnavailable: false, // 503 continuity_unavailable: fail closed until re-verified
+      withheld: 0,
+      unknownStores: [],
+      expiredRecords: 0,
+      v1Records: [], // read-only association records from hh.pending.v1
+    };
+    var continuityRequestSeq = 0;
+    var continuityProbeSeq = 0;
+    var localAttemptSeq = 0;
+    // F7: paired-generation validation is mandatory. An omitted, null or mismatched
+    // generation (for example the actual baseline app.js) fails closed before any request.
+    var assetMismatch =
+      typeof deps.assetGeneration !== "string" || deps.assetGeneration !== ASSET_GENERATION;
+    // The legacy artifact's markerless compatibility behaviour is simulated only by the
+    // historical regression harness (deps.legacyClient); the current page never sets it,
+    // so a markerless or malformed /auth/me bootstrap fails closed (Contract 8.2).
+    function legacyClientCompat() {
+      return typeof deps.legacyClient === "function" ? deps.legacyClient() === true : deps.legacyClient === true;
+    }
+    var verificationInFlightSeq = null;
+    var bootstrapBlocked = false;
+    // Live pending-turn records: conversation id -> local attempt id of its v2 record.
+    var recoveryByTurn = {};
+    // A restored full bound pending turn is kept here when a normal first ordinary
+    // question is submitted in the same conversation (Contract 11.5.1: a bound record
+    // does not block a normal first submission); it remains in its v2 recovery record.
+    var detachedBoundTurns = {};
+
+    function turnFor(id) {
+      return state.pending[id] || detachedBoundTurns[id] || null;
+    }
+
+    function ownsTurn(id, turn) {
+      return state.pending[id] === turn || detachedBoundTurns[id] === turn;
+    }
+    // Read-only reconciliation state for the continuity form (tests and diagnostics).
+    var continuityNotices = {};
+
+    function exactMode() {
+      return continuityToken === Identity.CONTINUITY_TOKEN;
+    }
+
+    function storageUsable() {
+      return storage !== null && !continuity.storageUnavailable && !continuity.cleanupFailed;
+    }
+
+    function headerOf(response, name) {
+      if (response && typeof response.headerGet === "function") {
+        return response.headerGet(name);
+      }
+      return null;
+    }
+
+    function unconfirmedDetails(response) {
+      var body = response && response.jsonOk && isObject(response.json) ? response.json : null;
+      return {
+        code: body && typeof body.detail === "string" ? body.detail : null,
+        text: body && typeof body.message === "string" ? body.message : null,
+        correlationId: body && typeof body.correlation_id === "string" ? body.correlation_id : null,
+      };
+    }
+
+    function blockedResponse(reason) {
+      lastBlock = reason;
+      return { kind: "blocked", block: reason, status: 0, jsonOk: false, json: null, retryAfter: null };
+    }
+
+    var lastBlock = null;
+
+    function isBlockedOrStale(response) {
+      return Boolean(response && (response.kind === "blocked" || response.continuityStale === true));
+    }
+
+    // A transport outcome that belongs to a previous generation/session. The transport
+    // boundary converts every such answer to blocked/stale; consumers must discard it
+    // without changing the current generation's state, gate, storage or UI.
+    function isStaleOutcome(response) {
+      return Boolean(response && response.kind === "blocked" && response.block === "stale");
+    }
+
+    // The single authorization decision for a transport answer about the session's end:
+    //   "definitive"  a complete HTTP 401 carrying this application's not_authenticated
+    //                 code may end the session and authorize its scoped cleanup;
+    //   "verify"      a 401 whose body could not be read/parsed or that lacks the
+    //                 application's code proves nothing by status alone: ask /auth/me and
+    //                 let the accepted verification decide (never log out or clean up here);
+    //   null          not a session-loss answer (a continuity-form 401 is unconfirmed and
+    //                 the transport itself starts the fresh verification).
+    function authLossOutcome(response) {
+      if (!response || isBlockedOrStale(response) || response.unconfirmed === true) {
+        return null;
+      }
+      if (response.kind === "network") {
+        return response.partial === true && response.status === 401 ? "verify" : null;
+      }
+      if (response.kind !== "http" || response.status !== 401) {
+        return null;
+      }
+      if (response.partial === true) {
+        return "verify";
+      }
+      var body = response.jsonOk && isObject(response.json) ? response.json : null;
+      if (body !== null && body.detail === "not_authenticated") {
+        return "definitive";
+      }
+      return "verify";
+    }
+
+    function newLocalAttemptId() {
+      localAttemptSeq++;
+      return "local-" + nowFn().toString(36) + "-" + localAttemptSeq;
+    }
+
+    // --- exact decoding helpers -----------------------------------------------------------
+
+    function parsedTime(value) {
+      return parseTimestamp(value);
+    }
+
+    function exactConversation(item) {
+      var decoded = Identity.decodeConversation(item);
+      if (decoded === null) {
+        return null;
+      }
+      var createdAt = parsedTime(decoded.createdAt);
+      var updatedAt = parsedTime(decoded.updatedAt);
+      var lastMessageAt = decoded.lastMessageAt === null ? null : parsedTime(decoded.lastMessageAt);
+      if (createdAt === null || updatedAt === null || (decoded.lastMessageAt !== null && lastMessageAt === null)) {
+        return null;
+      }
+      return {
+        id: decoded.id,
+        title: decoded.title,
+        titleOrigin: decoded.titleOrigin,
+        canReset: decoded.canReset,
+        createdAt: createdAt,
+        updatedAt: updatedAt,
+        lastMessageAt: lastMessageAt,
+      };
+    }
+
+    function exactMessage(decoded) {
+      var createdAt = parsedTime(decoded.createdAtText);
+      if (createdAt === null) {
+        return null;
+      }
+      var recipes = [];
+      for (var i = 0; i < decoded.recipes.length; i++) {
+        recipes.push({ position: decoded.recipes[i].position, title: decoded.recipes[i].title });
+      }
+      recipes.sort(function (left, right) {
+        return left.position - right.position;
+      });
+      var photo = decoded.attachments.length > 0 ? { url: decoded.attachments[0].url } : null;
+      return {
+        id: decoded.id,
+        role: decoded.role,
+        text: decoded.text,
+        createdAt: createdAt,
+        status: decoded.status,
+        key: decoded.key,
+        errorCode: decoded.errorCode,
+        photo: photo,
+        recipes: decoded.role === "assistant" ? recipes : [],
+      };
+    }
+
+    function exactFavoriteSummary(decoded) {
+      var createdAt = parsedTime(decoded.createdAtText);
+      if (createdAt === null) {
+        return null;
+      }
+      return {
+        id: decoded.id,
+        title: decoded.title,
+        messageId: decoded.messageId,
+        createdAt: createdAt,
+        kind: decoded.kind,
+        recipeIndex: decoded.recipeIndex,
+        version: decoded.version,
+      };
+    }
+
+    function exactFavoriteDetail(decoded, id) {
+      var item = exactFavoriteSummary(decoded.summary);
+      if (item === null || item.id !== id) {
+        return null;
+      }
+      var updatedAt = parsedTime(decoded.updatedAtText);
+      if (updatedAt === null) {
+        return null;
+      }
+      item.text = decoded.text;
+      item.notes = decoded.notes;
+      item.updatedAt = updatedAt;
+      if (item.kind === "structured") {
+        var ingredients = [];
+        for (var i = 0; i < decoded.ingredients.length; i++) {
+          ingredients.push({ name: decoded.ingredients[i].name, amount: decoded.ingredients[i].amount });
+        }
+        item.servings = decoded.servings === null ? "" : decoded.servings;
+        item.ingredients = ingredients;
+        item.steps = decoded.steps.slice();
+        var originalVersion = Number.isSafeInteger(decoded.rawVersion) && decoded.rawVersion >= 1 ? decoded.rawVersion : null;
+        item.measures = normalizeMeasuresBlock(
+          decoded.measures,
+          ingredients,
+          item.steps,
+          item.version,
+          originalVersion
+        );
+      } else {
+        item.servings = "";
+        item.ingredients = [];
+        item.steps = [];
+        item.measures = null;
+      }
+      return item;
+    }
+
+    function exactShoppingItem(decoded) {
+      var createdAt = parsedTime(decoded.createdAtText);
+      var updatedAt = parsedTime(decoded.updatedAtText);
+      if (createdAt === null || updatedAt === null) {
+        return null;
+      }
+      return {
+        id: decoded.id,
+        position: decoded.position,
+        name: decoded.name,
+        amount: decoded.amount,
+        state: decoded.state,
+        createdAt: createdAt,
+        updatedAt: updatedAt,
+      };
+    }
+
+    function exactShoppingDetail(decoded) {
+      var createdAt = parsedTime(decoded.createdAtText);
+      var updatedAt = parsedTime(decoded.updatedAtText);
+      if (createdAt === null || updatedAt === null) {
+        return null;
+      }
+      var items = [];
+      for (var i = 0; i < decoded.items.length; i++) {
+        var item = exactShoppingItem(decoded.items[i]);
+        if (item === null) {
+          return null;
+        }
+        items.push(item);
+      }
+      items.sort(function (left, right) {
+        return left.position - right.position;
+      });
+      var source;
+      if (decoded.source.kind === "message") {
+        source = {
+          kind: "message",
+          messageId: decoded.source.messageId,
+          recipeIndex: decoded.source.recipeIndex,
+        };
+      } else {
+        source = {
+          kind: "favorite",
+          favoriteId: decoded.source.favoriteId,
+          version: decoded.source.version,
+        };
+      }
+      return {
+        id: decoded.id,
+        title: decoded.title,
+        status: decoded.status,
+        source: source,
+        createdAt: createdAt,
+        updatedAt: updatedAt,
+        items: items,
+        created: decoded.created,
+      };
+    }
+
+    function exactShoppingSummary(decoded) {
+      var createdAt = parsedTime(decoded.createdAtText);
+      var updatedAt = parsedTime(decoded.updatedAtText);
+      if (createdAt === null || updatedAt === null) {
+        return null;
+      }
+      return {
+        id: decoded.id,
+        title: decoded.title,
+        status: decoded.status,
+        createdAt: createdAt,
+        updatedAt: updatedAt,
+        counts: {
+          total: decoded.counts.total,
+          unchecked: decoded.counts.unchecked,
+          at_home: decoded.counts.at_home,
+          purchased: decoded.counts.purchased,
+        },
+      };
+    }
+
+    // --- exact-aware normalizers and classifiers (shadow the free legacy ones) ------------
+
+    function classifyMe(response, nowTime) {
+      var found = legacyFns.classifyMe(response, nowTime);
+      if (found.type === "auth" && response && response.status === 401 && authLossOutcome(response) !== "definitive") {
+        // A 401 that is not a complete answer carrying this application's own code
+        // (unreadable body, proxy page) proves nothing by status alone: never log out,
+        // report it as an unavailable answer and let the session be verified again.
+        return { type: "unavailable", text: unavailableText(response, null), correlationId: null };
+      }
+      if (found.type === "ok") {
+        found.marker = readSessionContinuity(response.json);
+      }
+      return found;
+    }
+
+    function normalizeConversation(item) {
+      if (!exactMode()) {
+        return legacyFns.normalizeConversation(item);
+      }
+      return exactConversation(item);
+    }
+
+    function normalizeConversationList(body) {
+      if (!exactMode()) {
+        return legacyFns.normalizeConversationList(body);
+      }
+      var decoded = Identity.decodeConversationList(body);
+      if (decoded === null) {
+        return null;
+      }
+      var items = [];
+      for (var i = 0; i < decoded.items.length; i++) {
+        var item = Identity.decodeConversation(body.conversations[i]);
+        var mapped = item === null ? null : exactConversation(body.conversations[i]);
+        if (mapped === null) {
+          return null;
+        }
+        items.push(mapped);
+      }
+      return { items: items, hasMore: decoded.hasMore };
+    }
+
+    function normalizeTitleMutationResponse(item) {
+      if (!exactMode()) {
+        return legacyFns.normalizeTitleMutationResponse(item);
+      }
+      if (Identity.decodeConversation(item) === null) {
+        return null;
+      }
+      return legacyFns.normalizeTitleMutationResponse(item);
+    }
+
+    function normalizeMessagePage(body, conversationId, before) {
+      if (!exactMode()) {
+        return legacyFns.normalizeMessagePage(body, conversationId);
+      }
+      var decoded = Identity.decodeHistoryPage(body, conversationId, before === undefined ? null : before);
+      if (decoded === null) {
+        return null;
+      }
+      var messages = [];
+      for (var i = 0; i < decoded.messages.length; i++) {
+        var message = exactMessage(decoded.messages[i]);
+        if (message === null) {
+          return null;
+        }
+        messages.push(message);
+      }
+      return { messages: messages, hasMore: decoded.hasMore, nextBefore: decoded.nextBefore };
+    }
+
+    function normalizeFavorite(item) {
+      if (!exactMode()) {
+        return legacyFns.normalizeFavorite(item);
+      }
+      var decoded = Identity.decodeFavorite(item);
+      return decoded === null ? null : exactFavoriteSummary(decoded);
+    }
+
+    function normalizeFavoriteList(body) {
+      if (!exactMode()) {
+        return legacyFns.normalizeFavoriteList(body);
+      }
+      var decoded = Identity.decodeFavoriteList(body);
+      if (decoded === null) {
+        return null;
+      }
+      var items = [];
+      for (var i = 0; i < decoded.length; i++) {
+        var item = exactFavoriteSummary(decoded[i]);
+        if (item === null) {
+          return null;
+        }
+        items.push(item);
+      }
+      return items;
+    }
+
+    function normalizeFavoriteDetail(body, id) {
+      if (!exactMode()) {
+        return legacyFns.normalizeFavoriteDetail(body, id);
+      }
+      var decoded = Identity.decodeFavoriteDetail(body, id);
+      if (decoded === null) {
+        return null;
+      }
+      return exactFavoriteDetail(decoded, id);
+    }
+
+    function normalizeShoppingItem(item) {
+      if (!exactMode()) {
+        return legacyFns.normalizeShoppingItem(item);
+      }
+      var decoded = Identity.decodeShoppingItem(item);
+      return decoded === null ? null : exactShoppingItem(decoded);
+    }
+
+    function normalizeShoppingDetail(body) {
+      if (!exactMode()) {
+        return legacyFns.normalizeShoppingDetail(body);
+      }
+      // Detail reads and PATCH status answers carry no `created`; only the create/replay
+      // envelope does (decoded by classifyShoppingCreate with allowCreated).
+      var decoded = Identity.decodeShoppingDetail(body, false);
+      return decoded === null ? null : exactShoppingDetail(decoded);
+    }
+
+    function normalizeShoppingSummary(item) {
+      if (!exactMode()) {
+        return legacyFns.normalizeShoppingSummary(item);
+      }
+      var decoded = Identity.decodeShoppingSummary(item);
+      return decoded === null ? null : exactShoppingSummary(decoded);
+    }
+
+    function normalizeShoppingLists(body) {
+      if (!exactMode()) {
+        return legacyFns.normalizeShoppingLists(body);
+      }
+      var decoded = Identity.decodeShoppingList(body);
+      if (decoded === null) {
+        return null;
+      }
+      var items = [];
+      for (var i = 0; i < decoded.length; i++) {
+        var summary = exactShoppingSummary(decoded[i]);
+        if (summary === null) {
+          return null;
+        }
+        items.push(summary);
+      }
+      return items;
+    }
+
+    function normalizeRecipeRead(body, conversationId, messageId, recipeIndex) {
+      if (!exactMode()) {
+        return legacyFns.normalizeRecipeRead(body, conversationId, messageId, recipeIndex);
+      }
+      var decoded = Identity.decodeRecipeRead(body, conversationId, messageId, recipeIndex, false);
+      if (decoded === null) {
+        return null;
+      }
+      return {
+        title: decoded.title,
+        servings: decoded.servings,
+        ingredients: decoded.ingredients,
+      };
+    }
+
+    function normalizeProfile(body) {
+      if (!exactMode()) {
+        return legacyFns.normalizeProfile(body);
+      }
+      if (Identity.decodeProfile(body) === null) {
+        return null;
+      }
+      return legacyFns.normalizeProfile(body);
+    }
+
+    function mergeMessages(existing, incoming) {
+      if (!exactMode()) {
+        return legacyFns.mergeMessages(existing, incoming);
+      }
+      // In exact mode, key and order by exact canonical id strings (Section 9.2); never by
+      // numeric coercion or subtraction.
+      var byId = {};
+      var i;
+      for (i = 0; i < existing.length; i++) {
+        byId[existing[i].id] = existing[i];
+      }
+      for (i = 0; i < incoming.length; i++) {
+        byId[incoming[i].id] = incoming[i];
+      }
+      var merged = [];
+      for (var id in byId) {
+        if (Object.prototype.hasOwnProperty.call(byId, id)) {
+          merged.push(byId[id]);
+        }
+      }
+      merged.sort(function (left, right) {
+        var order = Identity.compare(left.id, right.id);
+        return order === null ? 0 : order;
+      });
+      return merged;
+    }
+
+    function classifyRead(response, missing) {
+      if (isBlockedOrStale(response) || (response && response.unconfirmed === true)) {
+        return { type: "unavailable", text: TEXT.unavailable, correlationId: null };
+      }
+      return legacyFns.classifyRead(response, missing);
+    }
+
+    function classifyCreate(response) {
+      if (isBlockedOrStale(response)) {
+        return { type: "uncertain", text: TEXT.unavailable, correlationId: null };
+      }
+      if (exactMode()) {
+        if (response && response.kind === "network") {
+          return { type: "uncertain", text: unavailableText(response, null) };
+        }
+        if (response && response.unconfirmed === true) {
+          var info = unconfirmedDetails(response);
+          return { type: "uncertain", text: info.text || TEXT.unavailable, correlationId: info.correlationId };
+        }
+        if (response && response.status === 201) {
+          var conversation = response.jsonOk ? exactConversation(response.json) : null;
+          if (conversation !== null) {
+            return { type: "created", conversation: conversation };
+          }
+          return { type: "uncertain", text: TEXT.unexpected };
+        }
+      }
+      return legacyFns.classifyCreate(response);
+    }
+
+    function classifyConversationUpdate(response, id, request) {
+      if (isBlockedOrStale(response)) {
+        return { type: "indeterminate", timedOut: false };
+      }
+      if (exactMode() && response && response.kind === "http") {
+        if (response.unconfirmed === true) {
+          return { type: "indeterminate", timedOut: false };
+        }
+        if (response.status === 200) {
+          if (!response.jsonOk || Identity.decodeConversation(response.json) === null) {
+            return { type: "indeterminate" };
+          }
+        }
+      }
+      return legacyFns.classifyConversationUpdate(response, id, request);
+    }
+
+    function classifyMessageSend(response, conversationId) {
+      if (isBlockedOrStale(response)) {
+        return { type: "uncertain", reason: "unconfirmed" };
+      }
+      if (exactMode()) {
+        if (response && response.kind === "network") {
+          return { type: "uncertain", reason: response.timedOut ? "timeout" : "network" };
+        }
+        if (response && response.unconfirmed === true) {
+          var info = unconfirmedDetails(response);
+          var uncertain = { type: "uncertain", reason: "unconfirmed" };
+          if (info.code) {
+            uncertain.code = info.code;
+          }
+          if (info.text) {
+            uncertain.text = info.text;
+          }
+          if (info.correlationId) {
+            uncertain.correlationId = info.correlationId;
+          }
+          return uncertain;
+        }
+        if (response && (response.status === 200 || response.status === 201)) {
+          var headerGet = function (name) {
+            return headerOf(response, name);
+          };
+          var decoded = response.jsonOk
+            ? Identity.decodeTurnResponse(response.status, response.json, { get: headerGet }, conversationId)
+            : null;
+          if (decoded === null) {
+            return { type: "uncertain", reason: "proxy" };
+          }
+          var user = exactMessage(decoded.user);
+          var assistant = exactMessage(decoded.assistant);
+          if (user === null || assistant === null) {
+            return { type: "uncertain", reason: "proxy" };
+          }
+          user.status = "completed";
+          user.key = null;
+          user.errorCode = null;
+          assistant.status = "completed";
+          return {
+            type: "success",
+            turn: { user: user, assistant: assistant, truncated: decoded.truncated },
+            replayed: response.status === 200,
+          };
+        }
+      }
+      return legacyFns.classifyMessageSend(response, conversationId);
+    }
+
+    function classifyRecipeRead(response) {
+      if (isBlockedOrStale(response) || (response && response.unconfirmed === true)) {
+        return { type: "unavailable", text: TEXT.unavailable, correlationId: null };
+      }
+      return legacyFns.classifyRecipeRead(response);
+    }
+
+    function classifyFavoriteKeep(response) {
+      if (isBlockedOrStale(response)) {
+        return { type: "uncertain", text: TEXT.unavailable };
+      }
+      if (exactMode()) {
+        if (response && response.kind === "network") {
+          return { type: "uncertain", text: unavailableText(response, null) };
+        }
+        if (response && response.unconfirmed === true) {
+          return { type: "uncertain", text: unconfirmedDetails(response).text || TEXT.unavailable };
+        }
+        if (response && (response.status === 201 || response.status === 200)) {
+          var decoded = response.jsonOk ? Identity.decodeFavorite(response.json) : null;
+          var favorite = decoded === null ? null : exactFavoriteSummary(decoded);
+          // Contract 3.8: 201 pairs with created:true, 200 with created:false; every
+          // create response carries the boolean and no other pairing is success.
+          var createdPair =
+            decoded !== null &&
+            typeof decoded.created === "boolean" &&
+            ((response.status === 201 && decoded.created === true) ||
+              (response.status === 200 && decoded.created === false));
+          if (favorite !== null && createdPair) {
+            return { type: "kept", favorite: favorite, created: decoded.created };
+          }
+          return { type: "uncertain", text: TEXT.unexpected };
+        }
+      }
+      return legacyFns.classifyFavoriteKeep(response);
+    }
+
+    function classifyFavoriteEdit(response, id) {
+      if (isBlockedOrStale(response)) {
+        return { type: "uncertain", text: TEXT.unavailable };
+      }
+      if (exactMode()) {
+        if (response && response.kind === "network") {
+          return { type: "uncertain", text: unavailableText(response, null) };
+        }
+        if (response && response.unconfirmed === true) {
+          return { type: "uncertain", text: unconfirmedDetails(response).text || TEXT.unavailable };
+        }
+        if (response && response.status === 200) {
+          var decoded = response.jsonOk ? Identity.decodeFavoriteDetail(response.json, id) : null;
+          var item = decoded === null ? null : exactFavoriteDetail(decoded, id);
+          if (item !== null) {
+            return { type: "saved", item: item };
+          }
+          return { type: "uncertain", text: TEXT.unexpected };
+        }
+      }
+      return legacyFns.classifyFavoriteEdit(response, id);
+    }
+
+    function classifyFavoriteRemove(response) {
+      if (isBlockedOrStale(response)) {
+        return { type: "failed", text: TEXT.unavailable, correlationId: null };
+      }
+      if (exactMode() && response && response.unconfirmed === true) {
+        return { type: "failed", text: TEXT.unavailable, correlationId: null };
+      }
+      return legacyFns.classifyFavoriteRemove(response);
+    }
+
+    function classifyConversationDelete(response) {
+      if (isBlockedOrStale(response)) {
+        return { type: "failed", text: TEXT.unavailable, correlationId: null };
+      }
+      if (exactMode() && response && response.unconfirmed === true) {
+        return { type: "failed", text: TEXT.unavailable, correlationId: null };
+      }
+      return legacyFns.classifyConversationDelete(response);
+    }
+
+    function classifyShoppingCreate(response) {
+      if (isBlockedOrStale(response)) {
+        return { type: "uncertain", reason: "blocked", text: TEXT.unavailable, correlationId: null };
+      }
+      if (exactMode()) {
+        if (response && response.kind === "network") {
+          return { type: "uncertain", reason: response.timedOut ? "timeout" : "network", text: null };
+        }
+        if (response && response.unconfirmed === true) {
+          return { type: "uncertain", reason: "unconfirmed", text: unconfirmedDetails(response).text || TEXT.unavailable, correlationId: null };
+        }
+        if (response && (response.status === 200 || response.status === 201)) {
+          var decoded = response.jsonOk ? Identity.decodeShoppingDetail(response.json, true) : null;
+          var detail = decoded === null ? null : exactShoppingDetail(decoded);
+          var replayHeader = headerOf(response, "Idempotent-Replayed");
+          // Contract 3.9: 201 carries created:true and no replay header; 200 carries
+          // created:false AND Idempotent-Replayed: true. Every other pairing is malformed.
+          var createdPair =
+            decoded !== null &&
+            ((response.status === 201 && decoded.created === true && replayHeader === null) ||
+              (response.status === 200 && decoded.created === false && replayHeader === "true"));
+          if (detail !== null && createdPair) {
+            return { type: "saved", detail: detail };
+          }
+          return { type: "uncertain", reason: "proxy", text: TEXT.unexpected, correlationId: null };
+        }
+      }
+      return legacyFns.classifyShoppingCreate(response);
+    }
+
+    function classifyShoppingWrite(response) {
+      if (isBlockedOrStale(response)) {
+        return { type: "uncertain", text: TEXT.unavailable, correlationId: null };
+      }
+      if (exactMode() && response && response.unconfirmed === true) {
+        return { type: "uncertain", text: TEXT.unavailable, correlationId: null };
+      }
+      return legacyFns.classifyShoppingWrite(response);
+    }
 
     var epoch = 0; // bumped when the session ends: answers that arrive after it are ignored
     // AD-C1: the first applicable authoritative confirmation that a conversation no longer
@@ -3968,6 +4876,9 @@
     // who signs in meanwhile. Memory only: not stored anywhere, and dropped when the sign-out is settled
     // or the page starts over.
     var logoutPrincipal = null;
+    // The confirmed generation's marker while an explicit logout is unconfirmed: cleanup
+    // is authorized and performed only once the logout is confirmed (Contract 8.2(6)(c)).
+    var pendingLogoutMarker = null;
     var generation = 0; // counts the beginnings (start) of a page: a draft the page holds back is only given back within one
     var verifyingEpoch = null; // the epoch of the /auth/me question that is out, if any
     // Counts the beginnings of /auth/me questions. A response may decide who is signed in
@@ -4206,8 +5117,365 @@
 
     // --- one HTTP call -----------------------------------------------------------------------
 
+    function idempotencyKeyOf(options) {
+      var headers = options && options.headers ? options.headers : null;
+      if (!headers) {
+        return null;
+      }
+      var names = Object.keys(headers);
+      for (var i = 0; i < names.length; i++) {
+        if (names[i].toLowerCase() === "idempotency-key") {
+          return headers[names[i]];
+        }
+      }
+      return null;
+    }
+
+    // Build the authoritative v2 full record for a new pre-dispatch reservation
+    // (Contract 11.3). The caller's descriptor carries only the kind and its private
+    // semantic fields; owner, continuity, attempt identity, timestamp, state and protocol
+    // are added here. `selection` for bound turns is the exact selected tuple; no consent
+    // is ever stored.
+    function buildRecoveryRecord(descriptor, localAttemptId) {
+      var record = {
+        v: 2,
+        kind: descriptor.kind,
+        owner: principal,
+        continuity: continuity.marker,
+        local_attempt_id: localAttemptId,
+        captured_at: Math.floor(nowFn()),
+        state: "reserved",
+        protocol: "string-v1-continuity",
+      };
+      if (descriptor.kind === "pending_turn") {
+        record.conversation = descriptor.conversation;
+        record.operation_key = descriptor.operation_key;
+        record.intent = descriptor.intent;
+        record.text = descriptor.text;
+        record.baseline = descriptor.baseline;
+        if (descriptor.intent === "bound") {
+          record.selection = {
+            message_id: descriptor.selection.message_id,
+            position: descriptor.selection.position,
+          };
+        }
+      } else {
+        if (descriptor.resource !== undefined) {
+          var resource = {};
+          var resourceKeys = Object.keys(descriptor.resource);
+          for (var r = 0; r < resourceKeys.length; r++) {
+            resource[resourceKeys[r]] = descriptor.resource[resourceKeys[r]];
+          }
+          record.resource = resource;
+        }
+        if (descriptor.operation !== undefined) {
+          record.operation = descriptor.operation;
+        }
+        if (descriptor.operation_key !== undefined) {
+          record.operation_key = descriptor.operation_key;
+        }
+        if (descriptor.source_identity !== undefined && descriptor.source_identity !== null) {
+          var source = {};
+          var sourceKeys = Object.keys(descriptor.source_identity);
+          for (var s = 0; s < sourceKeys.length; s++) {
+            source[sourceKeys[s]] = descriptor.source_identity[sourceKeys[s]];
+          }
+          record.source_identity = source;
+        }
+        if (descriptor.item_states !== undefined) {
+          var states = [];
+          for (var i = 0; i < descriptor.item_states.length; i++) {
+            states.push({
+              position: descriptor.item_states[i].position,
+              state: descriptor.item_states[i].state,
+            });
+          }
+          record.item_states = states;
+        }
+      }
+      return record;
+    }
+
+    function candidateForRecovery(descriptor) {
+      if (descriptor.candidate !== undefined) {
+        return descriptor.candidate;
+      }
+      if (descriptor.kind === "pending_turn") {
+        return { category: "turn", intent: descriptor.intent, conversation: descriptor.conversation };
+      }
+      if (descriptor.resource && descriptor.resource.type === "shopping_list" && descriptor.resource.list_id === null && descriptor.operation === undefined) {
+        return { category: "shopping_create" };
+      }
+      return { category: "operation", operation: descriptor.operation, resource: descriptor.resource };
+    }
+
+    // Advisory pre-dispatch block check for handlers that must refuse explicitly before
+    // changing their own UI state (capacity, conflict, gate, storage, fail-closed backend).
+    function continuityMutationBlock(candidate) {
+      if (!exactMode()) {
+        return null;
+      }
+      if (continuity.negotiationRefused) {
+        return "unavailable";
+      }
+      var dispatch = gate.canDispatch();
+      if (!dispatch.ok) {
+        return "gate";
+      }
+      if (!storageUsable()) {
+        return "storage";
+      }
+      if (candidate && storeV2.conflictFor(candidate) !== null) {
+        return "conflict";
+      }
+      if (storeV2.occupied() >= Storage.MAX_SLOTS) {
+        return "capacity";
+      }
+      return null;
+    }
+
+    function resolveTurnRecord(turn) {
+      if (!turn || !turn.localAttemptId) {
+        return;
+      }
+      try {
+        storeV2.resolve(turn.localAttemptId);
+      } catch (ignored) {
+        continuity.storageUnavailable = true;
+      }
+      if (turn.conversationId) {
+        delete recoveryByTurn[turn.conversationId];
+      }
+    }
+
+    // Explicit resolution/abandonment of a recovery marker (user action; never automatic).
+    function resolveRecovery(localAttemptId) {
+      if (typeof localAttemptId !== "string") {
+        return { ok: false, reason: "invalid" };
+      }
+      if (!exactMode()) {
+        return { ok: false, reason: "not_active" };
+      }
+      try {
+        var done = storeV2.resolve(localAttemptId);
+        if (!done.ok) {
+          return done;
+        }
+      } catch (ignored) {
+        continuity.storageUnavailable = true;
+        return { ok: false, reason: "storage" };
+      }
+      Object.keys(state.pending).forEach(function (id) {
+        var turn = state.pending[id];
+        if (turn && turn.localAttemptId === localAttemptId) {
+          delete state.pending[id];
+          delete recoveryByTurn[id];
+        }
+      });
+      Object.keys(detachedBoundTurns).forEach(function (id) {
+        if (detachedBoundTurns[id] && detachedBoundTurns[id].localAttemptId === localAttemptId) {
+          delete detachedBoundTurns[id];
+        }
+      });
+      emit();
+      return { ok: true };
+    }
+
+    // Pre-dispatch reservation for a continuity-form mutation/turn. Runs after the gate
+    // check and before the network fetch; returns { ok, localAttemptId, record } or
+    // { ok: false, reason } (capacity, conflict, storage, gate, no_full_record, schema).
+    function prepareRecovery(descriptor, options) {
+      if (!storageUsable()) {
+        return { ok: false, reason: "storage" };
+      }
+      // Expiry is processed before any reservation, recovery or dispatch after a suspension
+      // (Contract 11.3 transition 1): an expired full record has no dispatch authority.
+      try {
+        syncContinuityExpiry();
+      } catch (ignored) {
+        continuity.storageUnavailable = true;
+        return { ok: false, reason: "storage" };
+      }
+      var keySent = idempotencyKeyOf(options);
+      var existing = descriptor.existingLocalAttemptId || null;
+      var record;
+      if (existing !== null) {
+        // Deliberate same-key recovery or continuation of an existing attempt: the original
+        // record is reused; no new slot is reserved and no conflict is raised against itself.
+        record = storeV2.find(existing);
+        if (record === null || record.kind === "uncertainty" || record.local_attempt_id !== existing) {
+          // An aged indicator (or an absent record) retains no key or private payload, so
+          // no same-key recovery is available from it.
+          return { ok: false, reason: "no_full_record" };
+        }
+      } else {
+        var localId = descriptor.local_attempt_id || newLocalAttemptId();
+        record = buildRecoveryRecord(descriptor, localId);
+        var reserved = storeV2.reserve(record, candidateForRecovery(descriptor));
+        if (!reserved.ok) {
+          return { ok: false, reason: reserved.reason };
+        }
+        record = reserved.record;
+      }
+      // Dispatch transition (Contract 11.3 transition 3): reserved -> unresolved in its own
+      // local write. `server_key` is NOT written here: it is added only after the
+      // Idempotency-Key header was actually sent to fetch (markServerKeySent below).
+      var updated = storeV2.update(record.local_attempt_id, { state: "unresolved" });
+      if (!updated.ok) {
+        return { ok: false, reason: "storage", record: record };
+      }
+      return { ok: true, localAttemptId: record.local_attempt_id, record: updated.record, keySent: keySent };
+    }
+
+    // Contract 11.3 transition 4: the key is recorded only after the Idempotency-Key
+    // header was actually sent. Never invents a key and never overwrites an existing one.
+    function markServerKeySent(recovery, keySent) {
+      if (!recovery || !recovery.localAttemptId || typeof keySent !== "string") {
+        return;
+      }
+      var record = storeV2.find(recovery.localAttemptId);
+      if (record === null || record.kind === "uncertainty") {
+        return;
+      }
+      if (Object.prototype.hasOwnProperty.call(record, "server_key")) {
+        return;
+      }
+      if (!(record.kind === "pending_turn" || record.operation_key !== undefined)) {
+        return;
+      }
+      try {
+        var updated = storeV2.update(record.local_attempt_id, { server_key: keySent });
+        if (updated.ok) {
+          recovery.record = updated.record;
+        } else {
+          continuity.storageUnavailable = true;
+        }
+      } catch (ignored) {
+        continuity.storageUnavailable = true;
+      }
+    }
+
+    function recoveryMeta(response) {
+      return response && response.recovery ? response.recovery : null;
+    }
+
+    // Called by handlers when their validated outcome is known: a confirmed success or a
+    // confirmed definitive pre-side-effect refusal resolves the record; an ambiguous,
+    // unconfirmed, stale or failed outcome keeps it unresolved. Confirmation of resource
+    // state alone is never treated as operation attribution here.
+    function resolveRecoveryFor(response) {
+      var meta = recoveryMeta(response);
+      if (!meta || !meta.localAttemptId) {
+        return false;
+      }
+      try {
+        var done = storeV2.resolve(meta.localAttemptId);
+        return done.ok === true;
+      } catch (ignored) {
+        continuity.storageUnavailable = true;
+        return false;
+      }
+    }
+
+    function keepRecoveryFor(response) {
+      return recoveryMeta(response) !== null;
+    }
+
+    function continuityGateUnavailable() {
+      return (
+        bootstrapBlocked ||
+        continuity.negotiationRefused ||
+        continuity.guardUnavailable ||
+        !gate.state().available
+      );
+    }
+
+    // A private result is released only by the latest accepted verification begun after
+    // it arrived (Contract 8.2(4)). If none is outstanding, begin one now; an outstanding
+    // verification that began before the result cannot release it.
+    function ensurePostArrivalVerification() {
+      if (verificationInFlightSeq !== null) {
+        return;
+      }
+      if (state.screen !== "app" || continuityGateUnavailable()) {
+        return;
+      }
+      if (gate.state().generation === null) {
+        return;
+      }
+      track(verifySession(undefined, true, true));
+      emit();
+    }
+
+    function withholdForPostArrival(result, capture, preSelection) {
+      if (capture === null) {
+        return result;
+      }
+      if (continuityGateUnavailable()) {
+        return blockedResponse("unavailable");
+      }
+      if (capture.generation !== gate.state().generation) {
+        return blockedResponse("stale");
+      }
+      if (preSelection) {
+        return result;
+      }
+      var arrival = gate.noteArrival();
+      ensurePostArrivalVerification();
+      return new Promise(function (resolve) {
+        gate.hold({
+          generation: capture.generation,
+          arrivalSeq: arrival.arrivalSeq,
+          onRelease: function () {
+            if (gate.canApply(capture, arrival)) {
+              resolve(result);
+            } else {
+              resolve(blockedResponse("stale"));
+            }
+          },
+        });
+      });
+    }
+
     async function http(method, path, options) {
       options = options || {};
+      var isCovered = isContinuityRoute(method, path);
+      var probe = options.continuityProbe === true;
+      if (!probe && isCovered && (continuity.negotiationRefused || bootstrapBlocked)) {
+        return blockedResponse("unavailable");
+      }
+      var token = null;
+      if (probe) {
+        token = Identity.CONTINUITY_TOKEN;
+      } else if (exactMode() && isCovered) {
+        token = continuityToken;
+      }
+      var capture = null;
+      var recovery = null;
+
+      if (token === Identity.CONTINUITY_TOKEN) {
+        if (continuity.negotiationRefused) {
+          return blockedResponse("unavailable");
+        }
+        var dispatch = gate.canDispatch();
+        if (!dispatch.ok) {
+          return blockedResponse("gate");
+        }
+        capture = {
+          generation: dispatch.generation,
+          capturedSeq: dispatch.capturedSeq,
+          verificationSeq: gate.state().verificationSeq,
+          operationIdentity: ++continuityRequestSeq,
+          requestSeq: continuityRequestSeq,
+        };
+        if (options.recovery && !probe) {
+          recovery = prepareRecovery(options.recovery, options);
+          if (!recovery.ok) {
+            return blockedResponse(recovery.reason);
+          }
+        }
+      }
+
       var headers = { Accept: "application/json" };
       var init = { method: method, headers: headers, credentials: "same-origin", cache: "no-store", redirect: "error" };
       if (options.headers) {
@@ -4215,9 +5483,28 @@
           headers[name] = options.headers[name];
         });
       }
-      if (options.json !== undefined) {
+      var requestPath = path;
+      if (token !== null) {
+        var exactHeaders = Identity.requestHeaders(token, {
+          expectedUser: principal,
+          marker: continuity.marker,
+        });
+        Object.keys(exactHeaders).forEach(function (name) {
+          headers[name] = exactHeaders[name];
+        });
+        if (method === "DELETE" && isCovered) {
+          requestPath = /\/items\/[^/?]+$/.test(String(path).split("?")[0])
+            ? Identity.shoppingItemDeletePath(path, token)
+            : Identity.deletePath(path, token);
+        }
+      }
+      var bodyJson = options.json;
+      if (bodyJson !== undefined) {
+        if (token !== null && isCovered && (method === "POST" || method === "PATCH" || method === "PUT")) {
+          bodyJson = Identity.withJsonGuard(bodyJson, token);
+        }
         headers["Content-Type"] = "application/json";
-        init.body = JSON.stringify(options.json);
+        init.body = JSON.stringify(bodyJson);
       }
       var timedOut = false;
       var timer = null;
@@ -4258,11 +5545,32 @@
         }
       }
       var response;
+      var recoveryMetaOut = recovery && recovery.ok ? { localAttemptId: recovery.localAttemptId, record: recovery.record } : null;
+      var keyToMark = recovery && recovery.ok ? recovery.keySent : null;
+      var fetchPromise;
       try {
-        response = await deps.fetch(path, init);
+        fetchPromise = deps.fetch(requestPath, init);
       } catch (ignored) {
         finish();
-        return { kind: "network", timedOut: timedOut };
+        var failedBeforeHeaders = { kind: "network", timedOut: timedOut, recovery: recoveryMetaOut || undefined };
+        if (token === Identity.CONTINUITY_TOKEN && capture !== null && !probe) {
+          return withholdForPostArrival(failedBeforeHeaders, capture, false);
+        }
+        return failedBeforeHeaders;
+      }
+      if (keyToMark !== null && token === Identity.CONTINUITY_TOKEN && !probe && recoveryMetaOut !== null) {
+        // The Idempotency-Key header was actually sent: record it only now (Contract 11.3).
+        markServerKeySent(recoveryMetaOut, keyToMark);
+      }
+      try {
+        response = await fetchPromise;
+      } catch (ignored) {
+        finish();
+        var failedFetch = { kind: "network", timedOut: timedOut, recovery: recoveryMetaOut || undefined };
+        if (token === Identity.CONTINUITY_TOKEN && capture !== null && !probe) {
+          return withholdForPostArrival(failedFetch, capture, false);
+        }
+        return failedFetch;
       }
       var text;
       try {
@@ -4273,17 +5581,150 @@
         // (it is not a complete HTTP answer), but a caller whose contract is status-specific
         // can tell a 401 from everything else. A failure before the headers has no status.
         finish();
-        return { kind: "network", timedOut: timedOut, partial: true, status: response.status };
+        var partialResult = {
+          kind: "network",
+          timedOut: timedOut,
+          partial: true,
+          status: response.status,
+          recovery: recoveryMetaOut || undefined,
+        };
+        if (token === Identity.CONTINUITY_TOKEN && capture !== null && !probe) {
+          return withholdForPostArrival(partialResult, capture, false);
+        }
+        return partialResult;
       }
       finish();
+      // F3: generation isolation at the transport boundary. A response to a request
+      // dispatched under a previous generation must not reach any response-driven side
+      // effect (gate, visibility, storage, UI) of the current generation.
+      if (capture !== null && capture.generation !== gate.state().generation) {
+        return blockedResponse("stale");
+      }
+      if (capture !== null) {
+        var gateAtArrival = gate.state();
+        var verificationSuperseded = capture.verificationSeq !== gateAtArrival.verificationSeq;
+        // A capability probe is meaningful only for the verification that opened the gate
+        // when it was dispatched; any newer verification or closed gate makes it stale and
+        // it must decide nothing.
+        if (probe && (verificationSuperseded || !gate.isOpen())) {
+          return blockedResponse("stale");
+        }
+        // Old-verification errors are stale regardless of status: they must never close the
+        // gate, invalidate the UI generation, disable negotiation or start another session
+        // verification. Successes still go through the post-arrival withholding below.
+        if (verificationSuperseded && (response.status < 200 || response.status >= 300)) {
+          return blockedResponse("stale");
+        }
+      }
+      var headerGet = function (name) {
+        if (response.headers && typeof response.headers.get === "function") {
+          return response.headers.get(name);
+        }
+        return null;
+      };
       var parsed = parseJson(text);
-      return {
+      var result = {
         kind: "http",
         status: response.status,
         jsonOk: parsed.ok,
         json: parsed.value,
-        retryAfter: response.headers && response.headers.get ? response.headers.get("Retry-After") : null,
+        retryAfter: headerGet("Retry-After"),
+        headerGet: headerGet,
       };
+      var detail = isObject(result.json) && typeof result.json.detail === "string" ? result.json.detail : null;
+      var preSelection = false;
+      if (token !== null) {
+        result.requestToken = token;
+        var applied = headerGet(Identity.APPLIED_HEADER) === token;
+        result.applied = applied;
+        if (applied) {
+          result.exact = true;
+          if (!verificationSuperseded && detail === Identity.SESSION_CONTINUITY_MISMATCH) {
+            // 409 is generation-stale evidence only: close the gate, withhold, start a
+            // fresh /auth/me; no destructive cleanup. Never presented as success/auto retried.
+            gate.noteGuardRefusal("mismatch");
+            result.continuityStale = true;
+            continuity.cleanupNeeded = false;
+            generation++; // fail-closed transition: stale attachment DOM is removed
+            if (state.screen === "app" && principal !== null) {
+              if (!state.gate) {
+                holdBack(); // withhold private state while the fresh verification is in flight
+              }
+              track(verifySession(undefined, true));
+            }
+          } else if (!verificationSuperseded && detail === Identity.CONTINUITY_UNAVAILABLE) {
+            // 503: fail closed, withhold private state, leave storage inert and undeleted.
+            gate.noteGuardRefusal("unavailable");
+            result.continuityStale = true;
+            result.continuityUnavailable = true;
+            continuity.guardUnavailable = true;
+            generation++; // fail-closed transition: stale attachment DOM is removed
+            if (state.screen === "app" && !state.gate) {
+              state.gate = {
+                phase: "unavailable",
+                failure: { text: TEXT.unavailable, correlationId: null, retry: "verify" },
+              };
+            }
+          }
+          if (result.continuityStale) {
+            result.unconfirmed = true; // never applied as confirmed state
+          }
+        } else {
+          // No applied confirmation. Pre-selection Origin/authentication refusals omit it
+          // legitimately; every other response to a continuity-form request is unconfirmed
+          // and never proves a refusal or acceptance.
+          preSelection =
+            response.status === 401 ||
+            (response.status === 403 && detail === "forbidden_origin");
+          if (!preSelection) {
+            result.unconfirmed = true;
+            if (!verificationSuperseded && (detail === "invalid_identity_format" || detail === "unsupported_identity_format")) {
+              // Negotiation refusal: an older/unsupported backend. Disable the continuity
+              // form fail-closed; never replay as string-v1 or legacy.
+              continuity.negotiationRefused = true;
+              result.negotiationRefused = true;
+              gate.noteGuardRefusal("unavailable");
+              generation++; // fail-closed transition: stale attachment DOM is removed
+              if (state.screen === "app" && !state.gate) {
+                state.gate = {
+                  phase: "unavailable",
+                  failure: { text: TEXT.unavailable, correlationId: null, retry: "verify" },
+                };
+              }
+            }
+          }
+        }
+      }
+      if (recoveryMetaOut !== null) {
+        result.recovery = recoveryMetaOut;
+      }
+      if (token === Identity.CONTINUITY_TOKEN && !probe && capture !== null && response.status === 401) {
+        // An unconfirmed 401 on a continuity-form route is not proof of auth loss and
+        // authorizes no destructive cleanup: close the gate/withhold and require the
+        // contract-defined fresh /auth/me verification. Only a definite 401 from that
+        // accepted verification (or a confirmed logout) authorizes cleanup.
+        gate.noteGuardRefusal("unavailable");
+        result.unconfirmed = true;
+        result.continuityStale = true;
+        result.authVerificationRequired = true;
+        if (state.screen === "app" && principal !== null) {
+          if (!state.gate) {
+            holdBack();
+          }
+          track(verifySession(undefined, true));
+        }
+        return result;
+      }
+      if (token === Identity.CONTINUITY_TOKEN && capture !== null && !probe) {
+        if (result.continuityStale || result.negotiationRefused) {
+          return result;
+        }
+        // Every private result is withheld until the latest accepted verification begun
+        // after it arrived releases it (Contract 8.2(4)); this includes the open-gate path
+        // and batches all private results that arrived before that verification began.
+        return withholdForPostArrival(result, capture, preSelection);
+      }
+      return result;
     }
 
     // --- data helpers -----------------------------------------------------------------------
@@ -4313,6 +5754,9 @@
     }
 
     function lastMessageId(thread) {
+      if (exactMode()) {
+        return thread && thread.messages.length ? thread.messages[thread.messages.length - 1].id : "0";
+      }
       return thread && thread.messages.length ? thread.messages[thread.messages.length - 1].id : 0;
     }
 
@@ -4321,7 +5765,7 @@
       var incoming = page.messages;
       var newest = existing.length ? existing[existing.length - 1].id : 0;
       // More than a page of news since the cache: the cache and the news do not meet.
-      var gap = existing.length > 0 && page.hasMore && incoming.length > 0 && incoming[0].id > newest;
+      var gap = existing.length > 0 && page.hasMore && incoming.length > 0 && compareIds(incoming[0].id, newest) > 0;
       if (gap || existing.length === 0) {
         thread.messages = incoming.slice();
         thread.hasMore = page.hasMore;
@@ -4330,7 +5774,7 @@
       }
       var earliest = existing[0].id;
       thread.messages = mergeMessages(existing, incoming);
-      if (incoming.length > 0 && incoming[0].id < earliest) {
+      if (incoming.length > 0 && compareIds(incoming[0].id, earliest) < 0) {
         thread.hasMore = page.hasMore;
         thread.nextBefore = page.nextBefore;
       }
@@ -4354,11 +5798,15 @@
       titleConfirmed = {};
       titleMutationCount = 0;
       goneMarks = {}; // (AD-C1 markers belong to the page of one account)
+      detachedBoundTurns = {};
     }
 
     // --- the stored record of unresolved turns -----------------------------------------------
 
     function persist() {
+      if (exactMode()) {
+        return; // v2 records only; the legacy v1 format is never written or converted
+      }
       var records = [];
       Object.keys(state.pending).forEach(function (id) {
         var turn = state.pending[id];
@@ -4382,6 +5830,17 @@
 
     // Only this person's records come back (the store removes anybody else's as it reads).
     function restorePending() {
+      if (exactMode()) {
+        restoreContinuityRecords();
+        expiredRecords = 0;
+        return;
+      }
+      if (!legacyClientCompat()) {
+        // The current client never restores legacy v1 records into a dispatchable set
+        // (Contract 11.1); only the simulated legacy artifact test seam does.
+        expiredRecords = 0;
+        return;
+      }
       store.load(principal).forEach(function (record) {
         state.pending[record.conversationId] = {
           owner: record.owner,
@@ -4404,11 +5863,27 @@
       expiredRecords = store.expired();
     }
 
-    function removePending(id) {
-      var turn = state.pending[id];
+    function removePending(id, explicitTurn) {
+      var turn = explicitTurn || state.pending[id];
+      var fromDetached =
+        Boolean(explicitTurn) && detachedBoundTurns[id] === explicitTurn && state.pending[id] !== explicitTurn;
       if (turn) {
         cancelTimer(turn.timer);
-        delete state.pending[id];
+        if (turn.localAttemptId) {
+          try {
+            storeV2.resolve(turn.localAttemptId);
+          } catch (ignored) {
+            continuity.storageUnavailable = true;
+          }
+          if (recoveryByTurn[id] === turn.localAttemptId) {
+            delete recoveryByTurn[id];
+          }
+        }
+        if (fromDetached) {
+          delete detachedBoundTurns[id];
+        } else if (!explicitTurn || state.pending[id] === explicitTurn) {
+          delete state.pending[id];
+        }
         persist();
       }
     }
@@ -4451,7 +5926,25 @@
     // said as expired; a page restored from the back/forward cache that the server no longer
     // knows is a plain sign-in (nothing of a live session was ended in front of the person).
     function handleAuthLost(notice) {
+      var affected = gate.noteAuthLost();
+      if (affected && storage) {
+        var cleaned = Storage.cleanupPrior(storage, affected);
+        if (!cleaned.ok) {
+          continuity.cleanupFailed = true;
+          continuity.storageUnavailable = true;
+        }
+      }
+      continuityToken = null;
+      continuity.marker = null;
+      continuity.negotiationRefused = false;
+      continuity.v1Records = [];
+      recoveryByTurn = {};
+      detachedBoundTurns = {};
+      storeV2.unload();
       epoch++;
+      generation++; // fail-closed transition: stale attachment DOM is removed
+      verificationInFlightSeq = null;
+      verifyingEpoch = null;
       principal = null;
       logoutPrincipal = null;
       sessionEndsAt = null;
@@ -4555,7 +6048,316 @@
     // asks it: an answer to a question asked before the restoration belongs to the page as
     // it was then and must not say who is signed in now, so it is superseded (verifySeq) and
     // decides nothing -- not letting the old page through, not clearing the newer question.
-    async function verifySession(authNotice, force) {
+    // --- continuity lifecycle (Contract 8.2, 12.5) ----------------------------------------
+
+    function clearContinuityMemory() {
+      // Withhold every private state restored from a continuity namespace, and drop the
+      // working store. Nothing here destructively deletes storage: cleanup is governed
+      // solely by Contract 8.2(6) and the authorized scope functions of Storage.
+      Object.keys(state.pending).forEach(function (id) {
+        var turn = state.pending[id];
+        if (turn && turn.v2 === true) {
+          delete state.pending[id];
+        }
+      });
+      recoveryByTurn = {};
+      detachedBoundTurns = {};
+      continuity.v1Records = [];
+      storeV2.unload();
+    }
+
+    function restoreContinuityRecords() {
+      if (!exactMode() || !storageUsable()) {
+        return;
+      }
+      var records = storeV2.records();
+      for (var i = 0; i < records.length; i++) {
+        var record = records[i];
+        if (record.kind !== "pending_turn") {
+          continue;
+        }
+        var existing = state.pending[record.conversation];
+        if (existing && existing.v2 === true && existing.localAttemptId === record.local_attempt_id) {
+          continue;
+        }
+        if (existing && existing.phase !== "rejected" && existing.phase !== "uncertain") {
+          continue; // a live in-flight turn of this page is still in charge
+        }
+        state.pending[record.conversation] = {
+          owner: record.owner,
+          conversationId: record.conversation,
+          key: record.operation_key,
+          text: record.text,
+          baseline: record.baseline,
+          phase: "uncertain",
+          reason: "restored",
+          sentAt: record.captured_at,
+          startedAt: record.captured_at,
+          attempts: 0,
+          failure: null,
+          checking: false,
+          timer: null,
+          waitCode: null,
+          saved: true,
+          localAttemptId: record.local_attempt_id,
+          intent: record.intent,
+          selection: record.selection ? { message_id: record.selection.message_id, position: record.selection.position } : null,
+          protocol: record.protocol,
+          v2: true,
+        };
+        recoveryByTurn[record.conversation] = record.local_attempt_id;
+      }
+      // The legacy v1 key is a separate read-only association contract: read it without
+      // writing, restoring or rebinding it. Its records are never put into the dispatchable
+      // pending set; only read-only reconciliation may use them.
+      var v1 = Storage.readV1(storage, principal, nowFn());
+      continuity.v1Records = v1.state === "readable" ? v1.records : [];
+      continuity.v1State = v1.state;
+    }
+
+    function syncContinuityExpiry() {
+      if (!exactMode() || !storageUsable()) {
+        return;
+      }
+      var converted = storeV2.processExpiry(nowFn());
+      continuity.expiredRecords += converted;
+      pruneLivePendingAgainstStore();
+    }
+
+    // After expiry processing (including a store load that already aged records), no live
+    // pending turn may keep rendering the expired private question: a v2 pending object is
+    // valid only while its full record exists in the current store. An aged indicator (or
+    // an absent record) removes the live pending object and its private payload from view.
+    function pruneLivePendingAgainstStore() {
+      if (!exactMode() || !storageUsable()) {
+        return;
+      }
+      var changed = false;
+      Object.keys(state.pending).forEach(function (id) {
+        var turn = state.pending[id];
+        if (!turn || turn.v2 !== true || !turn.localAttemptId) {
+          return;
+        }
+        var record = storeV2.find(turn.localAttemptId);
+        var expiredIndicator = record !== null && record.kind === "uncertainty";
+        var absentReservation =
+          record === null && turn.phase !== "sending" && turn.phase !== "waiting";
+        if (!expiredIndicator && !absentReservation) {
+          // A fresh full record remains live; a sending/waiting turn whose reservation is
+          // not yet visible in the store keeps its in-memory payload until dispatch.
+          return;
+        }
+        // Expiry removes the private question from the live view even while its request
+        // is still in flight. The store's minimal uncertainty indicator and its slot are
+        // preserved (the record is not resolved here).
+        cancelTimer(turn.timer);
+        delete state.pending[id];
+        if (recoveryByTurn[id] === turn.localAttemptId) {
+          delete recoveryByTurn[id];
+        }
+        changed = true;
+      });
+      if (changed) {
+        emit();
+      }
+    }
+
+    function continuityState() {
+      var st = gate.state();
+      return {
+        active: exactMode(),
+        token: continuityToken,
+        marker: continuity.marker,
+        generation: st.generation,
+        verificationSeq: st.verificationSeq,
+        confirmedSeq: st.confirmedSeq,
+        gateOpen: st.gateOpen,
+        available: st.available,
+        unavailable: continuity.negotiationRefused,
+        capabilityProbed: continuity.capabilityProbed,
+        cleanupFailed: continuity.cleanupFailed,
+        storageUnavailable: continuity.storageUnavailable,
+        withheld: continuity.withheld,
+        unknownStores: continuity.unknownStores.slice(),
+        expired: continuity.expiredRecords,
+        v1State: continuity.v1State || null,
+        v1Records: continuity.v1Records.slice(),
+        recoveries: storageUsable() ? storeV2.records() : [],
+        occupied: storageUsable() ? storeV2.occupied() : 0,
+        assetGeneration: ASSET_GENERATION,
+        assetMismatch: assetMismatch,
+      };
+    }
+
+    // The capability read of Contract 4.7: a confirmed GET /api/conversations?limit=1 in
+    // the continuity form is the token that promises the complete closed register. Never
+    // a handshake endpoint; never a silent downgrade.
+    async function probeCapability(mine) {
+      if (!continuity.marker) {
+        return false;
+      }
+      if (continuity.capabilityProbed && !continuity.negotiationRefused && gate.isOpen()) {
+        return true;
+      }
+      // Bind the probe to the exact epoch, generation, accepted verification and
+      // capability state it was dispatched for. A response arriving after any of these
+      // changed is a stale outcome: it decides nothing and never mutates the current
+      // generation's capability/token/gate/storage state.
+      var probeState = {
+        epoch: epoch,
+        mine: mine,
+        generation: gate.state().generation,
+        verificationSeq: gate.state().verificationSeq,
+        marker: continuity.marker,
+        negotiationRefused: continuity.negotiationRefused,
+        guardUnavailable: continuity.guardUnavailable,
+        bootstrapBlocked: bootstrapBlocked,
+        seq: ++continuityProbeSeq,
+      };
+      var response = await http("GET", "/api/conversations?limit=1", {
+        timeoutMs: READ_TIMEOUT_MS,
+        continuityProbe: true,
+      });
+      if (
+        probeState.seq !== continuityProbeSeq ||
+        mine !== epoch ||
+        probeState.epoch !== epoch ||
+        probeState.marker === null ||
+        continuity.marker !== probeState.marker ||
+        gate.state().generation !== probeState.generation ||
+        gate.state().verificationSeq !== probeState.verificationSeq ||
+        !gate.isOpen() ||
+        continuity.negotiationRefused !== probeState.negotiationRefused ||
+        continuity.guardUnavailable !== probeState.guardUnavailable ||
+        bootstrapBlocked !== probeState.bootstrapBlocked ||
+        isStaleOutcome(response)
+      ) {
+        return false;
+      }
+      var confirmed =
+        response &&
+        response.kind === "http" &&
+        response.status === 200 &&
+        response.applied === true &&
+        response.jsonOk &&
+        response.unconfirmed !== true &&
+        Identity.decodeConversationList(response.json) !== null;
+      if (confirmed) {
+        continuityToken = Identity.CONTINUITY_TOKEN;
+        continuity.negotiationRefused = false;
+        continuity.capabilityProbed = true;
+        return true;
+      }
+      // Not confirmed (older exact/legacy backend, unsupported token, marker/key mismatch,
+      // unavailable): fail closed. The continuity form is disabled; covered routes are
+      // withheld (never replayed as string-v1 or legacy) and stored state stays inert.
+      continuityToken = Identity.CONTINUITY_TOKEN;
+      continuity.negotiationRefused = true;
+      continuity.capabilityProbed = true;
+      gate.noteGuardRefusal("unavailable");
+      clearContinuityMemory();
+      return false;
+    }
+
+    async function applyContinuitySettlement(settled, mine, duringStart) {
+      if (!settled || settled.type !== "ok") {
+        return;
+      }
+      var needsCapabilityProbe = continuity.negotiationRefused || continuity.guardUnavailable;
+      continuity.marker = settled.generation;
+      continuity.negotiationRefused = false;
+      continuity.guardUnavailable = false;
+      bootstrapBlocked = false;
+      if (needsCapabilityProbe) {
+        continuity.capabilityProbed = false;
+      }
+      if (settled.cleanup) {
+        var cleaned;
+        if (settled.cleanup.scope === "prior") {
+          cleaned = Storage.cleanupPrior(storage, settled.cleanup.generation);
+        } else if (settled.cleanup.scope === "cold") {
+          // Cold-F5 cleanup: exactly definitively foreign known v2 namespaces and the known
+          // hh.pending.v1 key (no payload read/restore/rebind); matching v2 namespaces,
+          // malformed/unknown and unrelated keys preserved.
+          cleaned = Storage.cleanupColdStart(storage, settled.generation);
+        } else {
+          cleaned = { ok: true };
+        }
+        if (!cleaned.ok) {
+          continuity.cleanupFailed = true;
+          continuity.storageUnavailable = true;
+        }
+      }
+      continuityToken = Identity.CONTINUITY_TOKEN;
+      if (storage === null || continuity.cleanupFailed) {
+        continuity.storageUnavailable = true;
+        storeV2.unload();
+      } else {
+        var loaded = storeV2.load(settled.generation, principal, nowFn());
+        continuity.withheld = loaded.withheld;
+        continuity.unknownStores = loaded.unknown;
+        continuity.expiredRecords = loaded.expired;
+        continuity.storageUnavailable = loaded.storageError || loaded.storageUnavailable;
+      }
+      await probeCapability(mine);
+      if (mine !== epoch) {
+        return;
+      }
+      if (continuity.negotiationRefused) {
+        clearContinuityMemory();
+        return;
+      }
+      // The settlement is authoritative only while it is still the current accepted
+      // verification of the current generation (a newer verification or a fail-closed
+      // transition during the capability probe supersedes it and decides that instead).
+      var afterProbe = gate.state();
+      if (
+        !gate.isOpen() ||
+        afterProbe.generation !== settled.generation ||
+        afterProbe.confirmedSeq !== settled.seq ||
+        !afterProbe.available ||
+        continuity.marker !== settled.generation
+      ) {
+        return;
+      }
+      if (settled.change === "replaced" && !duringStart) {
+        // Definite replacement: the new generation starts empty with no old restore; the
+        // prior generation's namespace was cleaned above and in-flight results invalidated.
+        epoch++; // cross-generation isolation: old handlers/results are stale
+        generation++; // a new page generation: stale attachment DOM and held drafts are reset
+        verificationInFlightSeq = null; // the superseded verification belongs to the old epoch
+        verifyingEpoch = null;
+        resetData();
+        state.gate = null;
+        track(loadList());
+        track(loadFavorites());
+        track(loadProfile());
+      } else if (!duringStart) {
+        syncContinuityExpiry();
+        pruneLivePendingAgainstStore();
+        restoreContinuityRecords();
+      }
+      scheduleHeldReleaseVerification(mine);
+    }
+
+    function scheduleHeldReleaseVerification(mine) {
+      if (!(gate.isOpen() && gate.heldCount() > 0 && mine === epoch)) {
+        return;
+      }
+      // A latest accepted verification begun after held private results arrived releases
+      // every eligible result that arrived before it began (batch release). Yield
+      // microtasks first so the results just released apply under the open gate before
+      // the next verification closes it.
+      track((async function () {
+        await Promise.resolve();
+        await Promise.resolve();
+        if (mine === epoch && gate.isOpen() && gate.heldCount() > 0) {
+          await verifySession(undefined, true, true);
+        }
+      })());
+    }
+
+    async function verifySession(authNotice, force, postArrival) {
       if (state.screen !== "app") {
         return;
       }
@@ -4563,7 +6365,9 @@
         return;
       }
       var mine = epoch;
-      var seq = ++verifySeq;
+      var seq = gate.beginVerification();
+      verifySeq = seq;
+      verificationInFlightSeq = seq;
       verifyingEpoch = mine;
       try {
         var response = await http("GET", "/auth/me", { timeoutMs: READ_TIMEOUT_MS });
@@ -4572,15 +6376,119 @@
         }
         var found = classifyMe(response, nowFn());
         if (found.type === "auth") {
+          var settledAuth = gate.settle(seq, { type: "auth" });
+          if (settledAuth.cleanup && storage) {
+            var authCleaned = Storage.cleanupPrior(storage, settledAuth.cleanup.generation);
+            if (!authCleaned.ok) {
+              continuity.cleanupFailed = true;
+              continuity.storageUnavailable = true;
+            }
+          }
           handleAuthLost(authNotice);
         } else if (found.type === "ok") {
           if (principal === null || found.userId !== principal) {
+            // Confirmed account switch (Contract 8.2(6)(c)): known-account-format cleanup of
+            // the prior confirmed generation, then the page starts over with new auth.
+            var priorMarker = continuity.marker || gate.state().generation;
+            if (priorMarker && storage) {
+              var switchCleaned = Storage.cleanupLogout(storage, priorMarker);
+              if (!switchCleaned.ok) {
+                continuity.cleanupFailed = true;
+                continuity.storageUnavailable = true;
+              }
+            }
+            gate.noteLogout();
+            continuityToken = null;
+            continuity.marker = null;
+            recoveryByTurn = {};
+      detachedBoundTurns = {};
+            storeV2.unload();
             track(start());
           } else {
-            sessionEndsAt = found.expiresAt;
-            letThrough();
+            var markerInfo = found.marker || { state: "absent" };
+            if (markerInfo.state === "valid") {
+              var settled = gate.settle(seq, { type: "ok", marker: markerInfo.marker });
+              if (settled.type === "ok") {
+                sessionEndsAt = found.expiresAt;
+                if (postArrival === true && settled.change === "same") {
+                  // A post-arrival confirmation of the same generation only reopens the
+                  // gate and releases the held private results; it must not trigger extra
+                  // page reloads or side effects of its own.
+                  scheduleHeldReleaseVerification(mine);
+                  return;
+                }
+                await applyContinuitySettlement(settled, mine, false);
+                if (mine !== epoch) {
+                  return;
+                }
+                if (continuity.negotiationRefused || continuity.guardUnavailable) {
+                  state.gate = {
+                    phase: "unavailable",
+                    failure: { text: TEXT.unavailable, correlationId: null, retry: "verify" },
+                  };
+                  generation++;
+                  emit();
+                  return;
+                }
+                // A newer verification (or fail-closed transition) during the settlement's
+                // capability probe is the authority now; this older settlement must not
+                // open the page or release work into the current generation.
+                if (
+                  seq !== verifySeq ||
+                  !gate.isOpen() ||
+                  gate.state().generation !== settled.generation ||
+                  gate.state().confirmedSeq !== settled.seq
+                ) {
+                  return;
+                }
+                if (settled.change !== "replaced") {
+                  letThrough();
+                }
+              }
+            } else {
+              // Missing or malformed marker on a valid 200: markerless older backend.
+              // Fail closed: gate closed, private state withheld, continuity form disabled,
+              // stored namespaces inert and undeleted, no downgrade or marker fabrication.
+              gate.settle(seq, { type: "unavailable" });
+              if (legacyClientCompat()) {
+                if (continuity.marker !== null) {
+                  continuityToken = Identity.CONTINUITY_TOKEN;
+                  continuity.negotiationRefused = true;
+                  continuity.marker = null;
+                  clearContinuityMemory();
+                  generation++;
+                  state.gate = {
+                    phase: "unavailable",
+                    failure: { text: TEXT.unavailable, correlationId: null, retry: "verify" },
+                  };
+                  emit();
+                  return;
+                }
+                continuityToken = null;
+                continuity.marker = null;
+                continuity.v1Records = [];
+                storeV2.unload();
+                sessionEndsAt = found.expiresAt;
+                letThrough();
+                return;
+              }
+              continuityToken = null;
+              continuity.marker = null;
+              continuity.v1Records = [];
+              clearContinuityMemory();
+              bootstrapBlocked = true; // no covered request/write while continuity is unavailable
+              generation++; // fail-closed transition: stale attachment DOM is removed
+              epoch++; // in-flight results of the failed verification generation are stale
+              state.gate = {
+                phase: "unavailable",
+                failure: { text: TEXT.unavailable, correlationId: null, retry: "verify" },
+              };
+              emit();
+              return;
+            }
           }
         } else {
+          gate.settle(seq, { type: "temporary" });
           state.gate = {
             phase: "unavailable",
             failure: { text: TEXT.unverified + " " + found.text, correlationId: found.correlationId || null, retry: "verify" },
@@ -4588,8 +6496,11 @@
           emit();
         }
       } finally {
-        if (seq === verifySeq && verifyingEpoch === mine) {
-          verifyingEpoch = null;
+        if (seq === verifySeq) {
+          verificationInFlightSeq = null;
+          if (verifyingEpoch === mine) {
+            verifyingEpoch = null;
+          }
         }
       }
     }
@@ -4599,15 +6510,29 @@
     async function start() {
       epoch++; // whatever an earlier start left in flight is not wanted any more
       generation++;
+      bootstrapBlocked = false;
+      verificationInFlightSeq = null;
+      continuity.capabilityProbed = false;
+      continuity.negotiationRefused = false;
+      continuity.guardUnavailable = false;
       principal = null;
       logoutPrincipal = null; // (a sign-out that was not confirmed is over: who is signed in is asked afresh)
+      pendingLogoutMarker = null;
       sessionEndsAt = null;
       cancelAllTimers();
       resetData(); // nothing of an earlier page (a restored one, perhaps somebody else's) is kept
       var mine = epoch;
       state.screen = "loading";
       emit();
+      if (assetMismatch) {
+        // Paired shell/script generation mismatch (OD-05): fail before any exact mutation
+        // or authenticated work. ETags cannot change a running tab; a new load must match.
+        showUnavailable({ text: TEXT.unexpected, correlationId: null, retry: "start" });
+        return;
+      }
       try {
+        var startSeq = gate.beginVerification();
+        verifySeq = startSeq;
         var response = await http("GET", "/auth/me", { timeoutMs: READ_TIMEOUT_MS });
         if (mine !== epoch) {
           return;
@@ -4616,6 +6541,42 @@
         if (found.type === "ok") {
           principal = found.userId;
           sessionEndsAt = found.expiresAt;
+          var startMarker = found.marker || { state: "absent" };
+          if (startMarker.state === "valid") {
+            var startSettled = gate.settle(startSeq, { type: "ok", marker: startMarker.marker });
+            if (startSettled.type === "ok") {
+              await applyContinuitySettlement(startSettled, mine, true);
+            }
+            if (mine !== epoch) {
+              return;
+            }
+            if (continuity.negotiationRefused) {
+              // Continuity form not confirmed by the capability read: fail closed on the
+              // existing generic unavailable surface. No fallback to string-v1 or legacy.
+              showUnavailable({ text: TEXT.unavailable, correlationId: null, retry: "start" });
+              return;
+            }
+            if (startSettled.type === "ok" && !gate.isOpen()) {
+              showUnavailable({ text: TEXT.unavailable, correlationId: null, retry: "start" });
+              return;
+            }
+          } else {
+            // Missing or malformed marker on a valid /auth/me 200: continuity unavailable.
+            // The gate stays closed, no private state is restored or disclosed, continuity
+            // work is disabled, nothing is deleted and no downgrade is made (Contract 8.2).
+            gate.settle(startSeq, { type: "unavailable" });
+            continuityToken = null;
+            continuity.marker = null;
+            continuity.v1Records = [];
+            storeV2.unload();
+            if (!legacyClientCompat()) {
+              bootstrapBlocked = true;
+              principal = null;
+              sessionEndsAt = null;
+              showUnavailable({ text: TEXT.unavailable, correlationId: null, retry: "start" });
+              return;
+            }
+          }
           await enterApp();
         } else if (found.type === "auth") {
           showLogin(found.expired ? { kind: "error", text: TEXT.authExpired } : null);
@@ -4685,6 +6646,9 @@
       var response = await http("GET", "/api/profile", { timeoutMs: READ_TIMEOUT_MS });
       if (mine !== epoch || revision !== profileRevision) {
         return false; // a newer read, or a save the server accepted, is the authority now
+      }
+      if (isStaleOutcome(response)) {
+        return false; // a previous generation's answer changes nothing here
       }
       var found = classifyRead(response);
       if (found.type === "ok") {
@@ -4799,23 +6763,51 @@
         emit();
         return { ok: true, unchanged: true };
       }
+      if (exactMode()) {
+        var profileBlock = continuityMutationBlock({
+          category: "operation",
+          operation: "profile_update",
+          resource: { type: "profile" },
+        });
+        if (profileBlock !== null) {
+          return { ok: false, reason: profileBlock };
+        }
+      }
       var mine = epoch;
       state.profile.saving = true;
       emit();
       var response = await http("PATCH", "/api/profile", {
         json: changed,
         timeoutMs: READ_TIMEOUT_MS,
+        recovery: {
+          kind: "mutation_recovery",
+          resource: { type: "profile" },
+          operation: "profile_update",
+        },
       });
       if (mine !== epoch) {
         return { ok: false, reason: "stale" };
       }
+      if (isStaleOutcome(response)) {
+        return { ok: false, reason: "stale" };
+      }
       state.profile.saving = false;
-      if (response.status === 401) {
+      if (response.kind === "blocked") {
+        return { ok: false, reason: response.block || "blocked" };
+      }
+      var profileAuthLoss = authLossOutcome(response);
+      if (profileAuthLoss === "definitive") {
         handleAuthLost();
         return { ok: false, reason: "auth" };
       }
+      if (profileAuthLoss === "verify") {
+        // A 401 without a readable application body proves nothing about the write or the
+        // session: ask the session lifecycle to verify who is signed in now. No logout or
+        // cleanup is authorized from the raw status.
+        recheck(undefined, true);
+      }
       var error = readApiError(response);
-      if (response.status === 200 && response.jsonOk && isObject(response.json)) {
+      if (response.status === 200 && response.jsonOk && response.unconfirmed !== true && isObject(response.json)) {
         var profile = normalizeProfile(response.json);
         if (profile !== null) {
           // The server's answer is what the save made true: every profile read that is still
@@ -4831,10 +6823,18 @@
           state.profile.notice = { kind: "ok", text: TEXT.profileSaved };
           announce(TEXT.profileSaved);
           emit();
+          if (exactMode()) {
+            resolveRecoveryFor(response);
+          }
           return { ok: true };
         }
       }
       if (response.kind === "http" && response.status >= 400 && response.status < 500 && error) {
+        // A confirmed definitive pre-write refusal is a resolved attempt; an ambiguous
+        // (unconfirmed/5xx/network) outcome keeps the profile_update marker unresolved.
+        if (exactMode()) {
+          resolveRecoveryFor(response);
+        }
         if (error.code === "invalid_display_name") {
           state.profile.fieldError = error.message || TEXT.profileNameBadChars;
           state.profile.measureError = null;
@@ -5218,9 +7218,29 @@
       if (titleBlocked[id]) {
         return reportTitleBlocked(id, edit, kind);
       }
+      if (exactMode()) {
+        var titleBlock = continuityMutationBlock({
+          category: "operation",
+          operation: "conversation_rename",
+          resource: { type: "conversation", conversation_id: id },
+        });
+        if (titleBlock !== null) {
+          if (edit !== null && state.titleEdit === edit) {
+            edit.saving = false;
+            edit.error = { text: TEXT.titleUnconfirmed, correlationId: null };
+            emit();
+          }
+          return { ok: false, reason: titleBlock };
+        }
+      }
       titleOps[id] = op;
       var response = await http("PATCH", "/api/conversations/" + id, {
         json: body,
+        recovery: {
+          kind: "mutation_recovery",
+          resource: { type: "conversation", conversation_id: id },
+          operation: "conversation_rename",
+        },
         // A soft timeout: the request is NOT aborted, and the queue stays behind it until
         // the underlying request actually settles. A fetch that is aborted is not proof
         // that the server stopped working on it, so aborting here would release a newer
@@ -5247,6 +7267,9 @@
       if (mine !== epoch) {
         return { ok: false, reason: "stale" };
       }
+      if (isStaleOutcome(response)) {
+        return { ok: false, reason: "stale" }; // old generation: decide and clear nothing
+      }
       // An operation that owns the record of a lifetime the page has not retired is
       // applicable; one whose lifetime was retired by an authoritative removal cannot apply
       // anything, however its answer looks (the one absence acknowledgement is honoured in
@@ -5263,6 +7286,18 @@
       }
       if (transition.type === "superseded") {
         return { ok: false, reason: "stale" };
+      }
+      if (exactMode() && response && response.kind === "blocked") {
+        if (edit !== null && state.titleEdit === edit) {
+          edit.saving = false;
+          emit();
+        }
+        return { ok: false, reason: response.block || "blocked" };
+      }
+      if (transition.type === "confirmed" || transition.type === "refused" || transition.type === "absent" || transition.type === "auth_refused") {
+        if (exactMode()) {
+          resolveRecoveryFor(response);
+        }
       }
       if (transition.type === "auth_refused") {
         // The application itself refused the request before any write: the session
@@ -5472,6 +7507,9 @@
         }
         return false;
       }
+      if (isStaleOutcome(response)) {
+        return false;
+      }
       var found = classifyRead(response);
       if (found.type === "ok") {
         var list = normalizeConversationList(found.body);
@@ -5609,9 +7647,12 @@
       if (mine !== epoch) {
         return false;
       }
+      if (isStaleOutcome(response)) {
+        return false;
+      }
       var found = classifyRead(response);
       if (found.type === "ok") {
-        var page = normalizeMessagePage(found.body, id);
+        var page = normalizeMessagePage(found.body, id, null);
         if (page !== null) {
           applyLatest(thread, page);
           thread.status = "ready";
@@ -5872,15 +7913,35 @@
       // queue, but an earlier read or title answer may learn of the same removal first; the
       // outstanding-DELETE count on this record is what lets that first confirmation own the
       // one refill the deletion requires, and this settlement avoid a second.
+      if (exactMode()) {
+        var deleteBlock = continuityMutationBlock({
+          category: "operation",
+          operation: "conversation_delete",
+          resource: { type: "conversation", conversation_id: id },
+        });
+        if (deleteBlock !== null) {
+          return { ok: false, reason: deleteBlock };
+        }
+      }
       var lifetime = titleLifetimeFor(id);
       lifetime.deletes++;
       asked.phase = "deleting";
       asked.error = null;
       emit();
-      var response = await http("DELETE", "/api/conversations/" + id, { timeoutMs: READ_TIMEOUT_MS });
+      var response = await http("DELETE", "/api/conversations/" + id, {
+        timeoutMs: READ_TIMEOUT_MS,
+        recovery: {
+          kind: "mutation_recovery",
+          resource: { type: "conversation", conversation_id: id },
+          operation: "conversation_delete",
+        },
+      });
       if (mine !== epoch) {
         lifetime.deletes--;
         releaseTitleLifetime(id, lifetime);
+        return { ok: false, reason: "stale" };
+      }
+      if (isStaleOutcome(response)) {
         return { ok: false, reason: "stale" };
       }
       var outcome = classifyConversationDelete(response);
@@ -5889,6 +7950,9 @@
         releaseTitleLifetime(id, lifetime);
         handleAuthLost();
         return { ok: false, reason: "auth" };
+      }
+      if (exactMode() && (outcome.type === "deleted" || outcome.type === "gone")) {
+        resolveRecoveryFor(response);
       }
       if (outcome.type === "deleted" || outcome.type === "gone") {
         var wasCurrent = state.currentId === id;
@@ -5948,21 +8012,25 @@
       // See fetchLatest: an older read of a temporary view belongs to the absence
       // generation it was issued against, not to whatever the page holds when it settles.
       var absenceGeneration = goneMarks[id];
+      var requestedBefore = thread.nextBefore;
       thread.loadingOlder = true;
       thread.olderError = null;
       emit();
       var response = await http(
         "GET",
-        "/api/conversations/" + id + "/messages?limit=" + PAGE_SIZE + "&before=" + thread.nextBefore,
+        "/api/conversations/" + id + "/messages?limit=" + PAGE_SIZE + "&before=" + requestedBefore,
         { timeoutMs: READ_TIMEOUT_MS }
       );
       if (mine !== epoch) {
         return;
       }
+      if (isStaleOutcome(response)) {
+        return;
+      }
       thread.loadingOlder = false;
       var found = classifyRead(response);
       if (found.type === "ok") {
-        var page = normalizeMessagePage(found.body, id);
+        var page = normalizeMessagePage(found.body, id, requestedBefore);
         if (page !== null) {
           thread.messages = mergeMessages(thread.messages, page.messages);
           thread.hasMore = page.hasMore;
@@ -6072,6 +8140,11 @@
         checking: false,
         timer: null,
         waitCode: null,
+        intent: "ordinary",
+        protocol: exactMode() ? "string-v1-continuity" : null,
+        localAttemptId: null,
+        boundEvidence: false,
+        v2: exactMode(),
       };
       persist();
       emit();
@@ -6080,24 +8153,70 @@
 
     async function attempt(id) {
       var mine = epoch;
-      var turn = state.pending[id];
+      var turn = turnFor(id);
       if (!turn) {
         return;
       }
       cancelTimer(turn.timer);
       turn.timer = null;
+      // A bound restored/recovered record needs the independent stored-turn evidence and
+      // the marked-key path first; it is never sent as an ordinary question.
+      if (exactMode() && turn.intent === "bound" && turn.boundEvidence !== true) {
+        return boundRecovery(id);
+      }
       turn.attempts++;
       turn.phase = "sending";
       turn.failure = null;
       turn.checking = false;
       turn.startedAt = nowFn();
-      emit();
-      var response = await http("POST", "/api/conversations/" + id + "/messages", {
+      var options = {
         headers: { "Idempotency-Key": turn.key },
         json: { text: turn.text },
         timeoutMs: MESSAGE_TIMEOUT_MS,
-      });
-      if (mine !== epoch || state.pending[id] !== turn) {
+      };
+      if (exactMode()) {
+        var existing = turn.localAttemptId ? storeV2.find(turn.localAttemptId) : null;
+        if (existing !== null && existing.kind === "uncertainty") {
+          // An aged indicator retains no key/private payload and grants no dispatch authority.
+          settle(id, turn, { type: "uncertain", reason: "aged" });
+          return;
+        }
+        if (!turn.localAttemptId) {
+          turn.localAttemptId = newLocalAttemptId();
+        }
+        options.recovery = {
+          kind: "pending_turn",
+          conversation: id,
+          operation_key: turn.key,
+          intent: turn.intent === "bound" ? "bound" : "ordinary",
+          text: turn.text,
+          baseline: turn.baseline,
+          local_attempt_id: turn.localAttemptId,
+        };
+        if (turn.intent === "bound" && turn.selection) {
+          options.recovery.selection = {
+            message_id: turn.selection.message_id,
+            position: turn.selection.position,
+          };
+        }
+        if (existing !== null && existing.kind === "pending_turn") {
+          options.recovery.existingLocalAttemptId = turn.localAttemptId;
+        }
+      }
+      emit();
+      var response = await http("POST", "/api/conversations/" + id + "/messages", options);
+      if (mine !== epoch || !ownsTurn(id, turn)) {
+        return;
+      }
+      if (isStaleOutcome(response)) {
+        return;
+      }
+      if (response && response.recovery && response.recovery.localAttemptId) {
+        turn.localAttemptId = response.recovery.localAttemptId;
+        recoveryByTurn[id] = turn.localAttemptId;
+      }
+      if (response && response.kind === "blocked") {
+        settle(id, turn, { type: "uncertain", reason: response.block || "blocked" });
         return;
       }
       settle(id, turn, classifyMessageSend(response, id));
@@ -6107,7 +8226,7 @@
       switch (outcome.type) {
         case "success":
           applyTurn(id, outcome.turn);
-          removePending(id);
+          removePending(id, turn);
           announce(TEXT.replied);
           emit();
           return;
@@ -6118,6 +8237,17 @@
           conversationGone(id, { turn: turn });
           return;
         case "busy":
+          if (exactMode() && turn.intent !== "bound") {
+            // Contract 10.11 / IA-F01-OD-01: an ordinary turn's ambiguous or in-progress
+            // outcome is reconciled read-only. A confirmed busy/turn_in_progress response
+            // never schedules another ordinary POST under the same key.
+            turn.phase = "uncertain";
+            turn.reason = outcome.code === "turn_in_progress" ? "status_processing" : "busy_check";
+            turn.failure = null;
+            emit();
+            track(reconcileContinuity(id));
+            return;
+          }
           turn.waitCode = outcome.code;
           if (turn.attempts >= MAX_AUTO_ATTEMPTS) {
             turn.phase = "uncertain";
@@ -6133,6 +8263,11 @@
         case "rejected":
           turn.phase = "rejected";
           turn.failure = { text: outcome.text, correlationId: outcome.correlationId, asNew: outcome.asNew, code: outcome.code };
+          // A confirmed definitive pre-acceptance refusal leaves the key unconsumed and
+          // creates no turn: the recoverable marker is resolved read-only.
+          if (exactMode()) {
+            resolveTurnRecord(turn);
+          }
           emit();
           return;
         default: // uncertain
@@ -6186,12 +8321,254 @@
       });
     }
 
+    // Exact completed-result retrieval (Contract 10.5): exact successor via temporary
+    // BigInt, before=successor&limit=1, or the no-cursor branch at the M maximum; accept
+    // only the exact conversation, one message, its exact id and expected role.
+    async function retrieveExactMessage(conversationId, messageId, role) {
+      if (!Identity.isCanonical(messageId, "M")) {
+        return null;
+      }
+      var cursor = Identity.successor(messageId, "M");
+      var response = await http(
+        "GET",
+        "/api/conversations/" + conversationId + "/messages?limit=1" + (cursor === null ? "" : "&before=" + cursor),
+        { timeoutMs: READ_TIMEOUT_MS }
+      );
+      if (!response || response.kind !== "http" || response.status !== 200 || !response.jsonOk || response.unconfirmed === true) {
+        return null;
+      }
+      var decoded = Identity.decodeHistoryPage(response.json, conversationId, cursor);
+      if (decoded === null || decoded.messages.length !== 1) {
+        return null;
+      }
+      var message = decoded.messages[0];
+      if (message.id !== messageId || message.role !== role) {
+        return null;
+      }
+      return exactMessage(message);
+    }
+
+    async function requestTurnStatus(id, key) {
+      var response = await http("GET", "/api/conversations/" + id + "/turn-status", {
+        headers: { "Idempotency-Key": key },
+        timeoutMs: READ_TIMEOUT_MS,
+      });
+      return { response: response, error: readApiError(response) };
+    }
+
+    // Read-only ordinary ambiguous recovery (Contract 10.10-10.11): turn-status lookup and
+    // history retrieval only. No same-key POST and no provider call.
+    async function reconcileContinuity(id) {
+      var turn = state.pending[id];
+      if (!turn || state.gate) {
+        return;
+      }
+      turn.checking = true;
+      emit();
+      var staleOutcome = false;
+      try {
+        var reply = await requestTurnStatus(id, turn.key);
+        if (state.pending[id] !== turn) {
+          return;
+        }
+        var response = reply.response;
+        var error = reply.error;
+        if (isStaleOutcome(response)) {
+          staleOutcome = true;
+          return;
+        }
+        if (!response || response.kind === "blocked" || response.continuityStale === true) {
+          return;
+        }
+        if (response.kind === "network") {
+          return;
+        }
+        if (authLossOutcome(response) === "definitive") {
+          handleAuthLost();
+          return;
+        }
+        if (response.status === 404 && error && error.code === "turn_not_found") {
+          // Missing or expired evidence is unavailable, not non-acceptance. No POST.
+          continuityNotices[id] = "turn_not_found";
+          return;
+        }
+        if (response.status === 404 && error && error.code === "conversation_not_found") {
+          conversationGone(id, { turn: turn });
+          return;
+        }
+        if (response.status !== 200 || !response.jsonOk || response.unconfirmed === true) {
+          return;
+        }
+        var status = Identity.decodeTurnStatus(response.json);
+        if (status === null || status.conversationId !== String(id).toLowerCase()) {
+          return;
+        }
+        // Recovery identity association (Contract 10.10): the authenticated owner, the
+        // local exact conversation, the original operation identity and the exact stored
+        // normalized question text must all agree. The DTO does not echo protocol/intent.
+        if (turn.owner !== principal || status.userMessage.text !== turn.text) {
+          continuityNotices[id] = "association_mismatch";
+          return;
+        }
+        if (status.status === "completed") {
+          var answer = await retrieveExactMessage(id, status.assistantMessageId, "assistant");
+          if (answer === null || state.pending[id] !== turn) {
+            continuityNotices[id] = "answer_unavailable";
+            return;
+          }
+          var thread = ensureThread(id);
+          thread.messages = mergeMessages(thread.messages, [answer]);
+          thread.status = "ready";
+          thread.error = null;
+          delete continuityNotices[id];
+          removePending(id); // confirmed terminal completed result; no provider execution
+          announce(TEXT.replied);
+          emit();
+          return;
+        }
+        if (status.status === "failed" || status.status === "cancelled") {
+          turn.phase = "rejected";
+          turn.failure = {
+            text: messageForCode(status.errorCode) || TEXT.unexpected,
+            correlationId: null,
+            asNew: false,
+            code: status.errorCode || null,
+          };
+          resolveTurnRecord(turn);
+          emit();
+          return;
+        }
+        // pending / processing / committing: read-only pending indication; the record stays
+        // unresolved and no same-key or fresh-key POST is dispatched.
+        turn.phase = "uncertain";
+        turn.reason = "status_" + status.status;
+        continuityNotices[id] = status.status;
+        emit();
+      } finally {
+        if (!staleOutcome && state.pending[id] === turn) {
+          turn.checking = false;
+          emit();
+        }
+      }
+    }
+
+    // Eligible bound recovery (Contract 10.11): the original recipe- key and normalized
+    // question, recipe/consent omitted, guarded continuity form, independent stored-turn
+    // evidence required; absent row refused (recipe_reference_required); never a
+    // bound-to-ordinary fallback.
+    async function boundRecovery(id) {
+      var turn = turnFor(id);
+      if (!turn || state.gate) {
+        return;
+      }
+      if (!exactMode()) {
+        return attempt(id);
+      }
+      if (typeof turn.key !== "string" || turn.key.indexOf("recipe-") !== 0) {
+        turn.phase = "rejected";
+        turn.failure = {
+          text: CODE_MESSAGES.recipe_bound_key_required,
+          correlationId: null,
+          asNew: false,
+          code: "recipe_bound_key_required",
+        };
+        emit();
+        return;
+      }
+      turn.checking = true;
+      emit();
+      var reply;
+      var staleReply = false;
+      try {
+        reply = await requestTurnStatus(id, turn.key);
+        staleReply = isStaleOutcome(reply.response);
+      } finally {
+        if (!staleReply && ownsTurn(id, turn)) {
+          turn.checking = false;
+          emit();
+        }
+      }
+      if (!ownsTurn(id, turn)) {
+        return;
+      }
+      var response = reply.response;
+      var error = reply.error;
+      if (!response || response.kind === "blocked" || response.continuityStale === true || response.kind === "network") {
+        return;
+      }
+      if (authLossOutcome(response) === "definitive") {
+        handleAuthLost();
+        return;
+      }
+      if (response.status === 404 && error && error.code === "conversation_not_found") {
+        conversationGone(id, { turn: turn });
+        return;
+      }
+      if (response.status === 404 && error && error.code === "turn_not_found") {
+        // Absent row: refused with no new turn, message or provider call.
+        turn.phase = "rejected";
+        turn.failure = {
+          text: CODE_MESSAGES.recipe_reference_required,
+          correlationId: error.correlationId || null,
+          asNew: false,
+          code: "recipe_reference_required",
+        };
+        emit();
+        return;
+      }
+      if (response.status !== 200 || !response.jsonOk || response.unconfirmed === true) {
+        return;
+      }
+      var status = Identity.decodeTurnStatus(response.json);
+      if (status === null || status.conversationId !== String(id).toLowerCase()) {
+        return;
+      }
+      if (turn.owner !== principal || status.userMessage.text !== turn.text) {
+        return;
+      }
+      if (status.status === "completed") {
+        var answer = await retrieveExactMessage(id, status.assistantMessageId, "assistant");
+        if (answer === null || !ownsTurn(id, turn)) {
+          return;
+        }
+        var thread = ensureThread(id);
+        thread.messages = mergeMessages(thread.messages, [answer]);
+        thread.status = "ready";
+        thread.error = null;
+        removePending(id, turn);
+        announce(TEXT.replied);
+        emit();
+        return;
+      }
+      if (status.status === "failed" || status.status === "cancelled") {
+        turn.phase = "rejected";
+        turn.failure = {
+          text: messageForCode(status.errorCode) || TEXT.unexpected,
+          correlationId: null,
+          asNew: false,
+          code: status.errorCode || null,
+        };
+        resolveTurnRecord(turn);
+        emit();
+        return;
+      }
+      // The stored turn independently exists and is non-terminal: the existing marked-key
+      // recovery path may run (original recipe- key, normalized text, recipe/consent
+      // omitted). No new reservation: the original v2 record is reused.
+      turn.boundEvidence = true;
+      turn.attempts = 0;
+      return track(attempt(id));
+    }
+
     // Read the history to see what the server has of an unresolved turn. Read-only: it
     // never sends the message again.
     async function reconcile(id) {
       var turn = state.pending[id];
       if (!turn || turn.phase !== "uncertain" || state.gate) {
         return;
+      }
+      if (exactMode()) {
+        return reconcileContinuity(id);
       }
       turn.checking = true;
       emit();
@@ -6221,7 +8598,11 @@
       }
       var messages = thread.messages;
       for (var i = 0; i < messages.length; i++) {
-        if (messages[i].role === "user" && messages[i].key === turn.key) {
+        if (
+          messages[i].role === "user" &&
+          messages[i].key === turn.key &&
+          (!exactMode() || messages[i].text === turn.text)
+        ) {
           if (turn.failure && turn.failure.correlationId) {
             thread.correlations[turn.key] = turn.failure.correlationId; // the number of the request that failed stays on the message
           }
@@ -6240,7 +8621,7 @@
       var messages = thread.messages;
       for (var i = 0; i < messages.length; i++) {
         var message = messages[i];
-        if (message.role === "user" && message.status === "completed" && message.id > turn.baseline && message.text === turn.text) {
+        if (message.role === "user" && message.status === "completed" && compareIds(message.id, turn.baseline) > 0 && message.text === turn.text) {
           for (var j = i + 1; j < messages.length; j++) {
             if (messages[j].role === "assistant") {
               return true;
@@ -6266,13 +8647,34 @@
       }
       var id = state.currentId;
       if (id !== null && state.pending[id]) {
-        return { ok: false, reason: "busy" };
+        var existingTurn = state.pending[id];
+        var boundNonBlocking =
+          exactMode() &&
+          existingTurn.v2 === true &&
+          existingTurn.intent === "bound" &&
+          existingTurn.phase !== "sending" &&
+          existingTurn.phase !== "waiting";
+        if (!boundNonBlocking) {
+          return { ok: false, reason: "busy" };
+        }
+        // Contract 11.5.1: a full restored bound pending turn does not block a normal
+        // first ordinary submission in the conversation. Keep it recoverable separately.
+        detachedBoundTurns[id] = existingTurn;
       }
       // A conversation that exists is written to only once its newest page has been read: what
       // the server had when the message was sent is the baseline, and an empty page that never
       // loaded is not an empty conversation.
       if (id !== null && !(state.threads[id] && state.threads[id].synced)) {
         return { ok: false, reason: "history" };
+      }
+      if (exactMode()) {
+        var block = id === null
+          ? continuityMutationBlock({ category: "operation", operation: "conversation_create", resource: { type: "conversation", conversation_id: null } })
+          : continuityMutationBlock({ category: "turn", intent: "ordinary", conversation: id });
+        if (block !== null) {
+          var blockedReason = block === "conflict" && id !== null ? "conflict" : block;
+          return { ok: false, reason: blockedReason };
+        }
       }
       var key;
       try {
@@ -6288,8 +8690,19 @@
       if (id === null) {
         state.creating = true;
         emit();
-        var response = await http("POST", "/api/conversations", { json: {}, timeoutMs: READ_TIMEOUT_MS });
+        var createOptions = { json: {}, timeoutMs: READ_TIMEOUT_MS };
+        if (exactMode()) {
+          createOptions.recovery = {
+            kind: "mutation_recovery",
+            resource: { type: "conversation", conversation_id: null },
+            operation: "conversation_create",
+          };
+        }
+        var response = await http("POST", "/api/conversations", createOptions);
         if (mine !== epoch) {
+          return { ok: false, reason: "stale" };
+        }
+        if (isStaleOutcome(response)) {
           return { ok: false, reason: "stale" };
         }
         state.creating = false;
@@ -6297,6 +8710,12 @@
         if (made.type === "auth") {
           handleAuthLost();
           return { ok: false, reason: "auth" };
+        }
+        if (made.type === "created" || made.type === "rejected") {
+          resolveRecoveryFor(response);
+        }
+        if (response && response.kind === "blocked") {
+          return { ok: false, reason: response.block || "blocked" };
         }
         if (made.type !== "created") {
           // The text stays in the composer. An unclear outcome is not repeated: the list is
@@ -6338,6 +8757,13 @@
       if (state.gate || !turn || turn.phase === "sending" || turn.phase === "waiting" || turn.phase === "rejected") {
         return Promise.resolve();
       }
+      if (exactMode()) {
+        if (turn.intent === "bound") {
+          return track(boundRecovery(id));
+        }
+        // Ordinary ambiguous recovery is read-only: never a same-key mutating POST.
+        return track(reconcileContinuity(id));
+      }
       turn.attempts = 0;
       return track(attempt(id));
     }
@@ -6347,6 +8773,11 @@
     function retryMessage(id) {
       var thread = state.threads[id];
       if (state.gate || !thread || state.pending[id]) {
+        return Promise.resolve();
+      }
+      if (exactMode()) {
+        // The continuity client never dispatches a same-key ordinary POST for recovery
+        // (IA-F01-OD-01); a failed message is reconciled read-only by the history/status.
         return Promise.resolve();
       }
       var last = thread.messages[thread.messages.length - 1];
@@ -6359,7 +8790,7 @@
         conversationId: id,
         key: last.key,
         text: last.text,
-        baseline: Math.max(0, last.id - 1),
+        baseline: exactMode() ? Identity.predecessor(last.id) || "0" : Math.max(0, last.id - 1),
         phase: "sending",
         reason: null,
         sentAt: now,
@@ -6395,6 +8826,12 @@
       turn.baseline = lastMessageId(thread);
       turn.sentAt = nowFn();
       turn.attempts = 0;
+      if (exactMode()) {
+        // A definitive pre-acceptance refusal left the key unconsumed; the person's
+        // explicit new message is a fresh operation with a fresh attempt identity.
+        turn.localAttemptId = null;
+        turn.intent = "ordinary";
+      }
       persist();
       return track(attempt(id));
     }
@@ -6406,8 +8843,20 @@
     // way to learn it and nothing may forget it.
     function discard(id) {
       var turn = state.pending[id];
-      if (state.gate || !turn || turn.phase !== "rejected") {
+      if (state.gate || !turn) {
         return null;
+      }
+      var explicitAbandon = false;
+      if (turn.phase !== "rejected") {
+        // Contract 10.6/10.11: an ordinary ambiguous attempt may be explicitly resolved
+        // or abandoned by the user (its outcome remains unresolved and may have executed);
+        // the next ordinary question must then use a fresh operation identity. A bound
+        // record is never converted to an ordinary fresh question.
+        explicitAbandon =
+          exactMode() && turn.v2 === true && turn.intent !== "bound" && turn.phase === "uncertain";
+        if (!explicitAbandon) {
+          return null;
+        }
       }
       var text = turn.text;
       removePending(id);
@@ -6488,6 +8937,9 @@
       emit();
       var response = await http("GET", "/api/favorites", { timeoutMs: READ_TIMEOUT_MS });
       if (mine !== epoch) {
+        return false;
+      }
+      if (isStaleOutcome(response)) {
         return false;
       }
       var favorites = state.favorites;
@@ -6577,6 +9029,9 @@
       ) {
         return false;
       }
+      if (isStaleOutcome(response)) {
+        return false;
+      }
       var detail = favorites.detail;
       var found = classifyRead(response, "favorite_not_found");
       if (found.type === "ok") {
@@ -6653,6 +9108,9 @@
         favorites.editor !== null
       ) {
         return false; // a newer choice, recipe, draft or save is the authority
+      }
+      if (isStaleOutcome(response)) {
+        return false;
       }
       detail = favorites.detail;
       if (detail === null || detail.id !== id || detail.status !== "ready") {
@@ -6784,6 +9242,9 @@
       ) {
         return; // the session ended, or another recipe (or a newer read) was asked for meanwhile
       }
+      if (isStaleOutcome(response)) {
+        return;
+      }
       var detail = favorites.detail;
       var found = classifyRead(response, "favorite_not_found");
       if (found.type === "ok") {
@@ -6909,6 +9370,9 @@
         favorites.editor !== null
       ) {
         return { ok: false, reason: "stale" }; // a newer choice, card or draft is the authority
+      }
+      if (isStaleOutcome(response)) {
+        return { ok: false, reason: "stale" };
       }
       detail = favorites.detail;
       if (detail === null || detail.id !== id || detail.status !== "ready") {
@@ -7057,6 +9521,34 @@
       return true;
     }
 
+    // The immutable exact source identity of a saved Favorite (Contract 11.3): captured
+    // before dispatch and never re-resolved. It is a text kind or a structured answer with
+    // its exact M message id and numeric P position.
+    function favoriteSourceIdentity(favoriteId) {
+      var favorites = state.favorites;
+      var item = null;
+      if (favorites.detail && favorites.detail.item && favorites.detail.item.id === favoriteId) {
+        item = favorites.detail.item;
+      } else {
+        for (var i = 0; i < favorites.items.length; i++) {
+          if (favorites.items[i].id === favoriteId) {
+            item = favorites.items[i];
+            break;
+          }
+        }
+      }
+      if (item === null) {
+        return null;
+      }
+      if (item.kind === "structured") {
+        if (!Identity.isCanonical(item.messageId, "M")) {
+          return null;
+        }
+        return { kind: "structured", message_id: item.messageId, recipe_index: item.recipeIndex };
+      }
+      return { kind: "text" };
+    }
+
     // Keep an answer of the assistant, or (with a position) one of its structured recipes.
     // The server copies from the answer it finds under this conversation and message, and
     // keeps one favorite per answer, and one per recipe: asking again (after an unclear
@@ -7065,7 +9557,11 @@
       if (state.screen !== "app" || state.gate) {
         return { ok: false, reason: "not_ready" };
       }
-      if (typeof conversationId !== "string" || !UUID_PATTERN.test(conversationId) || !isCount(messageId) || messageId < 1) {
+      var exact = exactMode();
+      var validMessageId = exact
+        ? Identity.isCanonical(messageId, "F")
+        : isCount(messageId) && messageId >= 1;
+      if (typeof conversationId !== "string" || !UUID_PATTERN.test(conversationId) || !validMessageId) {
         return { ok: false, reason: "invalid" };
       }
       var structured = recipeIndex !== undefined && recipeIndex !== null;
@@ -7081,6 +9577,16 @@
       if (asked && asked.phase === "saving") {
         return { ok: false, reason: "busy" };
       }
+      if (exactMode()) {
+        var keepBlock = continuityMutationBlock({
+          category: "operation",
+          operation: "favorite_save",
+          resource: { type: "favorite", favorite_id: null },
+        });
+        if (keepBlock !== null) {
+          return { ok: false, reason: keepBlock };
+        }
+      }
       var mine = epoch;
       favorites.saving[key] = { phase: "saving", error: null };
       emit();
@@ -7088,11 +9594,23 @@
       if (structured) {
         body.recipe_index = recipeIndex;
       }
+      var keepSource = structured
+        ? { kind: "structured", message_id: messageId, recipe_index: recipeIndex }
+        : { kind: "text" };
       var response = await http("POST", "/api/favorites", {
         json: body,
         timeoutMs: READ_TIMEOUT_MS,
+        recovery: {
+          kind: "mutation_recovery",
+          resource: { type: "favorite", favorite_id: null },
+          operation: "favorite_save",
+          source_identity: keepSource,
+        },
       });
       if (mine !== epoch) {
+        return { ok: false, reason: "stale" };
+      }
+      if (isStaleOutcome(response)) {
         return { ok: false, reason: "stale" };
       }
       favorites = state.favorites;
@@ -7100,6 +9618,14 @@
       if (outcome.type === "auth") {
         handleAuthLost();
         return { ok: false, reason: "auth" };
+      }
+      if (response && response.kind === "blocked") {
+        delete favorites.saving[key];
+        emit();
+        return { ok: false, reason: response.block || "blocked" };
+      }
+      if (outcome.type === "kept" || outcome.type === "rejected") {
+        resolveRecoveryFor(response);
       }
       if (outcome.type === "kept") {
         delete favorites.saving[key];
@@ -7475,6 +10001,23 @@
         emit();
         return { ok: false, reason: "invalid" };
       }
+      var editSource = favoriteSourceIdentity(editor.id);
+      if (exactMode()) {
+        var editBlock = continuityMutationBlock({
+          category: "operation",
+          operation: "favorite_edit",
+          resource: { type: "favorite", favorite_id: editor.id },
+        });
+        if (editBlock !== null) {
+          return { ok: false, reason: editBlock };
+        }
+        if (editSource === null) {
+          editor.phase = "editing";
+          editor.error = { text: TEXT.editFailed, correlationId: null };
+          emit();
+          return { ok: false, reason: "invalid" };
+        }
+      }
       var mine = epoch;
       editor.phase = "saving";
       editor.error = null;
@@ -7482,11 +10025,24 @@
       var response = await http("PATCH", "/api/favorites/" + editor.id, {
         json: editBody(draft, editor.kind, editor.baseVersion),
         timeoutMs: READ_TIMEOUT_MS,
+        recovery: {
+          kind: "mutation_recovery",
+          resource: { type: "favorite", favorite_id: editor.id },
+          operation: "favorite_edit",
+          source_identity: editSource,
+        },
       });
       if (mine !== epoch) {
         return { ok: false, reason: "stale" };
       }
-      return finishEdit({ id: editor.id }, classifyFavoriteEdit(response, editor.id), draft, editor);
+      if (isStaleOutcome(response)) {
+        return { ok: false, reason: "stale" };
+      }
+      var editOutcome = classifyFavoriteEdit(response, editor.id);
+      if ((editOutcome.type === "saved" || editOutcome.type === "gone" || editOutcome.type === "conflict" || editOutcome.type === "rejected") && exactMode()) {
+        resolveRecoveryFor(response);
+      }
+      return finishEdit({ id: editor.id }, editOutcome, draft, editor);
     }
 
     // "Загрузить заново": the draft is given up and the last stored version is read.
@@ -7537,6 +10093,9 @@
       if (mine !== epoch || state.favorites.editor !== editor) {
         return { ok: false, reason: "stale" };
       }
+      if (isStaleOutcome(response)) {
+        return { ok: false, reason: "stale" };
+      }
       var found = classifyRead(response, "favorite_not_found");
       if (found.type === "auth") {
         handleAuthLost();
@@ -7559,14 +10118,43 @@
       editor.phase = "saving";
       editor.error = null;
       emit();
+      var overwriteBlock = exactMode()
+        ? continuityMutationBlock({
+            category: "operation",
+            operation: "favorite_edit",
+            resource: { type: "favorite", favorite_id: editor.id },
+          })
+        : null;
+      if (overwriteBlock !== null) {
+        editor.phase = "conflict";
+        return { ok: false, reason: overwriteBlock };
+      }
+      var overwriteSource = favoriteSourceIdentity(editor.id);
+      if (exactMode() && overwriteSource === null) {
+        editor.phase = "conflict";
+        return { ok: false, reason: "invalid" };
+      }
       var response2 = await http("PATCH", "/api/favorites/" + editor.id, {
         json: editBody(draft, latest.kind, latest.version),
         timeoutMs: READ_TIMEOUT_MS,
+        recovery: {
+          kind: "mutation_recovery",
+          resource: { type: "favorite", favorite_id: editor.id },
+          operation: "favorite_edit",
+          source_identity: overwriteSource,
+        },
       });
       if (mine !== epoch) {
         return { ok: false, reason: "stale" };
       }
-      return finishEdit(latest, classifyFavoriteEdit(response2, editor.id), draft, editor);
+      if (isStaleOutcome(response2)) {
+        return { ok: false, reason: "stale" };
+      }
+      var overwriteOutcome = classifyFavoriteEdit(response2, editor.id);
+      if ((overwriteOutcome.type === "saved" || overwriteOutcome.type === "gone" || overwriteOutcome.type === "conflict" || overwriteOutcome.type === "rejected") && exactMode()) {
+        resolveRecoveryFor(response2);
+      }
+      return finishEdit(latest, overwriteOutcome, draft, editor);
     }
 
     function hasUnsavedChanges() {
@@ -7601,11 +10189,36 @@
       }
       var mine = epoch;
       var id = asked.id;
+      if (exactMode()) {
+        var removeBlock = continuityMutationBlock({
+          category: "operation",
+          operation: "favorite_delete",
+          resource: { type: "favorite", favorite_id: id },
+        });
+        if (removeBlock !== null) {
+          return { ok: false, reason: removeBlock };
+        }
+      }
+      var removeSource = favoriteSourceIdentity(id);
+      if (exactMode() && removeSource === null) {
+        return { ok: false, reason: "invalid" };
+      }
       asked.phase = "removing";
       asked.error = null;
       emit();
-      var response = await http("DELETE", "/api/favorites/" + id, { timeoutMs: READ_TIMEOUT_MS });
+      var response = await http("DELETE", "/api/favorites/" + id, {
+        timeoutMs: READ_TIMEOUT_MS,
+        recovery: {
+          kind: "mutation_recovery",
+          resource: { type: "favorite", favorite_id: id },
+          operation: "favorite_delete",
+          source_identity: removeSource,
+        },
+      });
       if (mine !== epoch) {
+        return { ok: false, reason: "stale" };
+      }
+      if (isStaleOutcome(response)) {
         return { ok: false, reason: "stale" };
       }
       var favorites = state.favorites;
@@ -7613,6 +10226,14 @@
       if (outcome.type === "auth") {
         handleAuthLost();
         return { ok: false, reason: "auth" };
+      }
+      if (response && response.kind === "blocked") {
+        asked.phase = "asking";
+        emit();
+        return { ok: false, reason: response.block || "blocked" };
+      }
+      if (outcome.type === "removed" && exactMode()) {
+        resolveRecoveryFor(response);
       }
       if (outcome.type === "removed") {
         dropFavorite(id);
@@ -7881,6 +10502,9 @@
       if (mine !== epoch || read !== shoppingListsRead) {
         return false;
       }
+      if (isStaleOutcome(response)) {
+        return false;
+      }
       var found = classifyRead(response, "shopping_list_not_found");
       if (found.type === "ok") {
         var items = normalizeShoppingLists(found.body);
@@ -7939,6 +10563,9 @@
       emit();
       var response = await http("GET", "/api/shopping-lists/" + id, { timeoutMs: READ_TIMEOUT_MS });
       if (mine !== epoch || shopping.detail !== detail || shoppingDetailReadOf(id) !== read) {
+        return { ok: false, reason: "stale" };
+      }
+      if (isStaleOutcome(response)) {
         return { ok: false, reason: "stale" };
       }
       var found = classifyRead(response, "shopping_list_not_found");
@@ -8010,6 +10637,9 @@
       if (mine !== epoch || state.shopping.detail !== detail || shoppingDetailReadOf(id) !== read) {
         return false;
       }
+      if (isStaleOutcome(response)) {
+        return false;
+      }
       var found = classifyRead(response, "shopping_list_not_found");
       if (found.type === "ok") {
         var item = normalizeShoppingDetail(found.body);
@@ -8043,6 +10673,9 @@
       var read = beginShoppingDetailRead(id);
       var response = await http("GET", "/api/shopping-lists/" + id, { timeoutMs: READ_TIMEOUT_MS });
       if (mine !== epoch || state.shopping.detail !== detail || shoppingDetailReadOf(id) !== read) {
+        return false;
+      }
+      if (isStaleOutcome(response)) {
         return false;
       }
       var found = classifyRead(response, "shopping_list_not_found");
@@ -8088,6 +10721,7 @@
         }),
         key: null,
         payload: null,
+        localAttemptId: null,
         error: null,
         code: null,
       };
@@ -8113,6 +10747,9 @@
         { timeoutMs: READ_TIMEOUT_MS }
       );
       if (mine !== epoch || state.shopping.draft !== draft) {
+        return { ok: false, reason: "stale" };
+      }
+      if (isStaleOutcome(response)) {
         return { ok: false, reason: "stale" };
       }
       var found = classifyRecipeRead(response);
@@ -8154,11 +10791,13 @@
       if (state.screen !== "app" || state.gate) {
         return { ok: false, reason: "not_ready" };
       }
+      var validSourceMessage = exactMode()
+        ? Identity.isCanonical(messageId, "F")
+        : isCount(messageId) && messageId >= 1;
       if (
         typeof conversationId !== "string" ||
         !UUID_PATTERN.test(conversationId) ||
-        !isCount(messageId) ||
-        messageId < 1 ||
+        !validSourceMessage ||
         !isCount(recipeIndex) ||
         recipeIndex < 0 ||
         recipeIndex >= MAX_RECIPES_PER_MESSAGE
@@ -8280,19 +10919,96 @@
       return TEXT.shoppingUncertain;
     }
 
+    // The immutable exact source identity of a Shopping creation (Contract 11.3):
+    // captured from the frozen payload, never re-resolved from a later draft.
+    function shoppingCreationSourceIdentity(payload) {
+      if (payload.source === "message") {
+        return {
+          kind: "message",
+          conversation_id: payload.conversation_id,
+          message_id: payload.message_id,
+          recipe_index: payload.recipe_index,
+        };
+      }
+      return { kind: "favorite", favorite_id: payload.favorite_id, version: payload.expected_version };
+    }
+
+    function shoppingRecordMatches(record, payload) {
+      if (record.kind !== "mutation_recovery" || record.resource.type !== "shopping_list" || record.resource.list_id !== null) {
+        return false;
+      }
+      var expected = shoppingCreationSourceIdentity(payload);
+      var source = record.source_identity;
+      if (source.kind !== expected.kind) {
+        return false;
+      }
+      if (expected.kind === "message") {
+        if (source.conversation_id !== expected.conversation_id || source.message_id !== expected.message_id || source.recipe_index !== expected.recipe_index) {
+          return false;
+        }
+      } else if (source.favorite_id !== expected.favorite_id || source.version !== expected.version) {
+        return false;
+      }
+      if (record.item_states.length !== payload.item_states.length) {
+        return false;
+      }
+      for (var i = 0; i < record.item_states.length; i++) {
+        var left = record.item_states[i];
+        var right = payload.item_states[i];
+        if (left.position !== right.position || left.state !== right.state) {
+          return false;
+        }
+      }
+      return true;
+    }
+
     async function submitShoppingDraft(draft, key, payload) {
       var mine = epoch;
+      // Immutable item positions are the existing Shopping draft ingredient domain
+      // 0-99 subject to source cardinality, never recipe-position P (0-4).
+      for (var p = 0; p < payload.item_states.length; p++) {
+        var ingredientState = payload.item_states[p];
+        if (!isCount(ingredientState.position) || ingredientState.position < 0 || ingredientState.position > 99 || ingredientState.position >= draft.ingredients.length) {
+          return { ok: false, reason: "invalid" };
+        }
+      }
       draft.phase = "saving";
       draft.error = null;
       draft.code = null;
       emit();
-      var response = await http("POST", "/api/shopping-lists", {
+      var createOptions = {
         headers: { "Idempotency-Key": key },
         json: payload,
         timeoutMs: READ_TIMEOUT_MS,
-      });
+      };
+      if (exactMode()) {
+        createOptions.recovery = {
+          kind: "mutation_recovery",
+          resource: { type: "shopping_list", list_id: null },
+          operation_key: key,
+          source_identity: shoppingCreationSourceIdentity(payload),
+          item_states: payload.item_states,
+        };
+        if (draft.localAttemptId && storeV2.find(draft.localAttemptId) !== null) {
+          createOptions.recovery.existingLocalAttemptId = draft.localAttemptId;
+        }
+      }
+      var response = await http("POST", "/api/shopping-lists", createOptions);
       if (mine !== epoch || state.shopping.draft !== draft) {
         return { ok: false, reason: "stale" };
+      }
+      if (isStaleOutcome(response)) {
+        return { ok: false, reason: "stale" };
+      }
+      if (response && response.recovery && response.recovery.localAttemptId) {
+        draft.localAttemptId = response.recovery.localAttemptId;
+      }
+      if (response && response.kind === "blocked") {
+        draft.phase = "ready";
+        draft.key = null;
+        draft.payload = null;
+        emit();
+        return { ok: false, reason: response.block || "blocked" };
       }
       var outcome = classifyShoppingCreate(response);
       if (outcome.type === "auth") {
@@ -8301,6 +11017,9 @@
       }
       if (outcome.type === "saved") {
         var detail = outcome.detail;
+        if (exactMode()) {
+          resolveRecoveryFor(response);
+        }
         state.shopping.draft = null;
         state.shopping.notice = null;
         state.shopping.currentId = detail.id;
@@ -8314,6 +11033,9 @@
         return { ok: true, id: detail.id, created: detail.created };
       }
       if (outcome.type === "reused") {
+        if (exactMode()) {
+          resolveRecoveryFor(response);
+        }
         draft.phase = "reused";
         draft.code = "shopping_list_key_reused";
         draft.error = { text: TEXT.shoppingKeyReused, correlationId: outcome.correlationId || null };
@@ -8321,6 +11043,9 @@
         return { ok: false, reason: "reused" };
       }
       if (outcome.type === "deleted") {
+        if (exactMode()) {
+          resolveRecoveryFor(response);
+        }
         draft.phase = "deleted";
         draft.code = "shopping_list_deleted";
         draft.error = { text: TEXT.shoppingDeletedElsewhere, correlationId: outcome.correlationId || null };
@@ -8328,6 +11053,9 @@
         return { ok: false, reason: "deleted" };
       }
       if (outcome.type === "rejected") {
+        if (exactMode()) {
+          resolveRecoveryFor(response);
+        }
         draft.phase = "rejected";
         draft.code = outcome.code || null;
         draft.error = {
@@ -8357,6 +11085,12 @@
       if (draft === null || draft.phase !== "ready") {
         return Promise.resolve({ ok: false, reason: "not_ready" });
       }
+      if (exactMode()) {
+        var draftBlock = continuityMutationBlock({ category: "shopping_create" });
+        if (draftBlock !== null) {
+          return Promise.resolve({ ok: false, reason: draftBlock });
+        }
+      }
       var key;
       try {
         key = newIdempotencyKey(cryptoApi);
@@ -8366,6 +11100,7 @@
         return Promise.resolve({ ok: false, reason: "no_crypto" });
       }
       draft.key = key;
+      draft.localAttemptId = null;
       draft.payload = creationPayload(draft);
       return submitShoppingDraft(draft, key, draft.payload);
     }
@@ -8376,6 +11111,29 @@
       var draft = state.shopping.draft;
       if (draft === null || draft.phase !== "uncertain" || !draft.key || !draft.payload) {
         return Promise.resolve({ ok: false, reason: "not_ready" });
+      }
+      if (exactMode()) {
+        // Deliberate same-key recovery only while the full original record (key and
+        // immutable payload) is locally retained; an aged indicator or expired evidence
+        // grants no replay and no dispatch.
+        syncContinuityExpiry();
+        var record = draft.localAttemptId ? storeV2.find(draft.localAttemptId) : null;
+        if (record !== null && record.kind === "uncertainty") {
+          return Promise.resolve({ ok: false, reason: "no_full_record" });
+        }
+        if (record === null) {
+          var all = storeV2.records();
+          for (var i = 0; i < all.length; i++) {
+            if (all[i].operation_key === draft.key && shoppingRecordMatches(all[i], draft.payload)) {
+              record = all[i];
+              break;
+            }
+          }
+        }
+        if (record === null || record.kind !== "mutation_recovery" || record.operation_key !== draft.key || !shoppingRecordMatches(record, draft.payload)) {
+          return Promise.resolve({ ok: false, reason: "no_full_record" });
+        }
+        draft.localAttemptId = record.local_attempt_id;
       }
       return submitShoppingDraft(draft, draft.key, draft.payload);
     }
@@ -8392,6 +11150,12 @@
       if (!allowed) {
         return Promise.resolve({ ok: false, reason: "not_ready" });
       }
+      if (exactMode()) {
+        var newKeyBlock = continuityMutationBlock({ category: "shopping_create" });
+        if (newKeyBlock !== null) {
+          return Promise.resolve({ ok: false, reason: newKeyBlock });
+        }
+      }
       var key;
       try {
         key = newIdempotencyKey(cryptoApi);
@@ -8401,8 +11165,91 @@
         return Promise.resolve({ ok: false, reason: "no_crypto" });
       }
       draft.key = key;
+      draft.localAttemptId = null;
       draft.payload = creationPayload(draft);
       return submitShoppingDraft(draft, key, draft.payload);
+    }
+
+    // Deliberate same-key recovery of an admitted ambiguous Shopping creation (Contract
+    // 11.6), initiated by user action: the original key and immutable payload only, while
+    // both are locally retained and the ledger answers. A ledger miss may perform the
+    // first creation only through this deliberate recovery; an aged indicator or absent
+    // full record refuses with no dispatch.
+    async function recoverShoppingCreation(localAttemptId) {
+      if (!exactMode()) {
+        return { ok: false, reason: "not_active" };
+      }
+      if (continuity.negotiationRefused) {
+        return { ok: false, reason: "unavailable" };
+      }
+      syncContinuityExpiry();
+      var record = storeV2.find(localAttemptId);
+      if (
+        record === null ||
+        record.kind !== "mutation_recovery" ||
+        !record.resource ||
+        record.resource.type !== "shopping_list" ||
+        record.resource.list_id !== null ||
+        record.operation !== undefined ||
+        record.operation_key === undefined
+      ) {
+        return { ok: false, reason: "no_full_record" };
+      }
+      var payload;
+      if (record.source_identity.kind === "message") {
+        payload = {
+          source: "message",
+          conversation_id: record.source_identity.conversation_id,
+          message_id: record.source_identity.message_id,
+          recipe_index: record.source_identity.recipe_index,
+          item_states: record.item_states.map(function (entry) {
+            return { position: entry.position, state: entry.state };
+          }),
+        };
+      } else {
+        payload = {
+          source: "favorite",
+          favorite_id: record.source_identity.favorite_id,
+          expected_version: record.source_identity.version,
+          item_states: record.item_states.map(function (entry) {
+            return { position: entry.position, state: entry.state };
+          }),
+        };
+      }
+      var response = await http("POST", "/api/shopping-lists", {
+        headers: { "Idempotency-Key": record.operation_key },
+        json: payload,
+        timeoutMs: READ_TIMEOUT_MS,
+        recovery: { existingLocalAttemptId: localAttemptId },
+      });
+      if (!response || response.kind === "blocked") {
+        return { ok: false, reason: response && response.block ? response.block : "blocked" };
+      }
+      if (response.kind === "network") {
+        return { ok: false, reason: "uncertain" };
+      }
+      var outcome = classifyShoppingCreate(response);
+      if (outcome.type === "auth") {
+        handleAuthLost();
+        return { ok: false, reason: "auth" };
+      }
+      if (outcome.type === "saved") {
+        resolveRecoveryFor(response);
+        var detail = outcome.detail;
+        state.shopping.notice = null;
+        state.shopping.currentId = detail.id;
+        state.shopping.detail = freshShoppingDetail(detail.id);
+        state.shopping.detail.status = "ready";
+        state.shopping.detail.item = detail;
+        rememberShoppingSummary(detail);
+        emit();
+        return { ok: true, id: detail.id, created: detail.created };
+      }
+      if (outcome.type === "reused" || outcome.type === "deleted" || outcome.type === "rejected") {
+        resolveRecoveryFor(response);
+        return { ok: false, reason: outcome.type, code: outcome.code || null };
+      }
+      return { ok: false, reason: "uncertain" };
     }
 
     // --- the items of a saved list -----------------------------------------------------------------
@@ -8451,6 +11298,16 @@
       if (item.state === itemState) {
         return { ok: true, reason: "same" };
       }
+      if (exactMode()) {
+        var itemStateBlock = continuityMutationBlock({
+          category: "operation",
+          operation: "shopping_item_edit",
+          resource: { type: "shopping_item", list_id: detail.id, item_id: itemId },
+        });
+        if (itemStateBlock !== null) {
+          return { ok: false, reason: itemStateBlock };
+        }
+      }
       if (!beginShoppingMutation(detail, "state")) {
         return { ok: false, reason: "busy" };
       }
@@ -8463,10 +11320,21 @@
       var response = await http(
         "PATCH",
         "/api/shopping-lists/" + detail.id + "/items/" + itemId,
-        { json: { state: itemState }, timeoutMs: READ_TIMEOUT_MS }
+        {
+          json: { state: itemState },
+          timeoutMs: READ_TIMEOUT_MS,
+          recovery: {
+            kind: "mutation_recovery",
+            resource: { type: "shopping_item", list_id: detail.id, item_id: itemId },
+            operation: "shopping_item_edit",
+          },
+        }
       );
       if (mine !== epoch) {
         endShoppingMutation(detail);
+        return { ok: false, reason: "stale" };
+      }
+      if (isStaleOutcome(response)) {
         return { ok: false, reason: "stale" };
       }
       var outcome = classifyShoppingWrite(response);
@@ -8475,9 +11343,19 @@
         handleAuthLost();
         return { ok: false, reason: "auth" };
       }
+      if (response && response.kind === "blocked") {
+        item.state = previous;
+        item.pending = null;
+        endShoppingMutation(detail);
+        emit();
+        return { ok: false, reason: response.block || "blocked" };
+      }
       if (outcome.type === "ok") {
         var server = normalizeShoppingItem(outcome.body);
         if (server !== null && server.id === itemId) {
+          if (exactMode()) {
+            resolveRecoveryFor(response);
+          }
           applyShoppingItem(detail, server);
           announce(TEXT.itemUpdated);
           endShoppingMutation(detail);
@@ -8485,6 +11363,9 @@
           return { ok: true };
         }
         outcome = { type: "uncertain", text: TEXT.unexpected, correlationId: null };
+      }
+      if (exactMode() && outcome.type !== "uncertain" && outcome.type !== "auth") {
+        resolveRecoveryFor(response);
       }
       item.state = previous;
       item.pending = null;
@@ -8577,6 +11458,16 @@
         emit();
         return { ok: false, reason: "invalid" };
       }
+      if (exactMode()) {
+        var editItemBlock = continuityMutationBlock({
+          category: "operation",
+          operation: "shopping_item_edit",
+          resource: { type: "shopping_item", list_id: detail.id, item_id: editor.id },
+        });
+        if (editItemBlock !== null) {
+          return { ok: false, reason: editItemBlock };
+        }
+      }
       if (!beginShoppingMutation(detail, "edit")) {
         return { ok: false, reason: "busy" };
       }
@@ -8587,10 +11478,21 @@
       var response = await http(
         "PATCH",
         "/api/shopping-lists/" + detail.id + "/items/" + editor.id,
-        { json: { name: checked.name, amount: checked.amount }, timeoutMs: READ_TIMEOUT_MS }
+        {
+          json: { name: checked.name, amount: checked.amount },
+          timeoutMs: READ_TIMEOUT_MS,
+          recovery: {
+            kind: "mutation_recovery",
+            resource: { type: "shopping_item", list_id: detail.id, item_id: editor.id },
+            operation: "shopping_item_edit",
+          },
+        }
       );
       if (mine !== epoch) {
         endShoppingMutation(detail);
+        return { ok: false, reason: "stale" };
+      }
+      if (isStaleOutcome(response)) {
         return { ok: false, reason: "stale" };
       }
       var outcome = classifyShoppingWrite(response);
@@ -8599,9 +11501,17 @@
         handleAuthLost();
         return { ok: false, reason: "auth" };
       }
+      if (response && response.kind === "blocked") {
+        editor.phase = "editing";
+        endShoppingMutation(detail);
+        return { ok: false, reason: response.block || "blocked" };
+      }
       if (outcome.type === "ok") {
         var server = normalizeShoppingItem(outcome.body);
         if (server !== null && server.id === editor.id) {
+          if (exactMode()) {
+            resolveRecoveryFor(response);
+          }
           applyShoppingItem(detail, server);
           detail.editor = null;
           announce(TEXT.itemSaved);
@@ -8610,6 +11520,9 @@
           return { ok: true, id: server.id };
         }
         outcome = { type: "uncertain", text: TEXT.unexpected, correlationId: null };
+      }
+      if (exactMode() && outcome.type !== "uncertain" && outcome.type !== "auth") {
+        resolveRecoveryFor(response);
       }
       if (outcome.type === "not_found" && outcome.code === "shopping_list_not_found") {
         detail.editor = null;
@@ -8709,6 +11622,16 @@
         emit();
         return { ok: false, reason: "invalid" };
       }
+      if (exactMode()) {
+        var addItemBlock = continuityMutationBlock({
+          category: "operation",
+          operation: "shopping_item_add",
+          resource: { type: "shopping_item", list_id: detail.id, item_id: null },
+        });
+        if (addItemBlock !== null) {
+          return { ok: false, reason: addItemBlock };
+        }
+      }
       if (!beginShoppingMutation(detail, "add")) {
         return { ok: false, reason: "busy" };
       }
@@ -8722,10 +11645,21 @@
       var response = await http(
         "POST",
         "/api/shopping-lists/" + detail.id + "/items",
-        { json: { name: checked.name, amount: checked.amount }, timeoutMs: READ_TIMEOUT_MS }
+        {
+          json: { name: checked.name, amount: checked.amount },
+          timeoutMs: READ_TIMEOUT_MS,
+          recovery: {
+            kind: "mutation_recovery",
+            resource: { type: "shopping_item", list_id: detail.id, item_id: null },
+            operation: "shopping_item_add",
+          },
+        }
       );
       if (mine !== epoch) {
         endShoppingMutation(detail);
+        return { ok: false, reason: "stale" };
+      }
+      if (isStaleOutcome(response)) {
         return { ok: false, reason: "stale" };
       }
       var outcome = classifyShoppingWrite(response);
@@ -8734,9 +11668,17 @@
         handleAuthLost();
         return { ok: false, reason: "auth" };
       }
+      if (response && response.kind === "blocked") {
+        adding.phase = "editing";
+        endShoppingMutation(detail);
+        return { ok: false, reason: response.block || "blocked" };
+      }
       if (outcome.type === "ok") {
         var server = normalizeShoppingItem(outcome.body);
         if (server !== null) {
+          if (exactMode()) {
+            resolveRecoveryFor(response);
+          }
           applyShoppingItem(detail, server);
           detail.adding = null;
           announce(TEXT.itemAdded);
@@ -8745,6 +11687,9 @@
           return { ok: true, id: server.id };
         }
         outcome = { type: "uncertain", text: TEXT.unexpected, correlationId: null };
+      }
+      if (exactMode() && outcome.type !== "uncertain" && outcome.type !== "auth") {
+        resolveRecoveryFor(response);
       }
       if (outcome.type === "not_found" && outcome.code === "shopping_list_not_found") {
         detail.adding = null;
@@ -8762,6 +11707,9 @@
         await reconcileShoppingDetail(detail);
         var added = shoppingAddedItem(detail, beforeIds, checked);
         if (added !== null) {
+          if (exactMode()) {
+            resolveRecoveryFor(response);
+          }
           detail.adding = null;
           announce(TEXT.itemAdded);
           endShoppingMutation(detail);
@@ -8826,6 +11774,16 @@
         emit();
         return { ok: false, reason: "invalid" };
       }
+      if (exactMode()) {
+        var removeItemBlock = continuityMutationBlock({
+          category: "operation",
+          operation: "shopping_item_delete",
+          resource: { type: "shopping_item", list_id: detail.id, item_id: removing.id },
+        });
+        if (removeItemBlock !== null) {
+          return { ok: false, reason: removeItemBlock };
+        }
+      }
       if (!beginShoppingMutation(detail, "remove")) {
         return { ok: false, reason: "busy" };
       }
@@ -8836,10 +11794,20 @@
       var response = await http(
         "DELETE",
         "/api/shopping-lists/" + detail.id + "/items/" + removing.id,
-        { timeoutMs: READ_TIMEOUT_MS }
+        {
+          timeoutMs: READ_TIMEOUT_MS,
+          recovery: {
+            kind: "mutation_recovery",
+            resource: { type: "shopping_item", list_id: detail.id, item_id: removing.id },
+            operation: "shopping_item_delete",
+          },
+        }
       );
       if (mine !== epoch) {
         endShoppingMutation(detail);
+        return { ok: false, reason: "stale" };
+      }
+      if (isStaleOutcome(response)) {
         return { ok: false, reason: "stale" };
       }
       var outcome = classifyShoppingWrite(response);
@@ -8847,6 +11815,14 @@
         endShoppingMutation(detail);
         handleAuthLost();
         return { ok: false, reason: "auth" };
+      }
+      if (response && response.kind === "blocked") {
+        removing.phase = "asking";
+        endShoppingMutation(detail);
+        return { ok: false, reason: response.block || "blocked" };
+      }
+      if (exactMode() && (outcome.type === "removed" || outcome.type === "not_found")) {
+        resolveRecoveryFor(response);
       }
       if (outcome.type === "removed" || outcome.type === "not_found") {
         if (outcome.type === "not_found" && outcome.code === "shopping_list_not_found") {
@@ -8894,6 +11870,16 @@
       if (!SHOPPING_STATUSES[status] || detail.item.status === status) {
         return { ok: false, reason: "invalid" };
       }
+      if (exactMode()) {
+        var statusBlock = continuityMutationBlock({
+          category: "operation",
+          operation: "shopping_list_status",
+          resource: { type: "shopping_list", list_id: detail.id },
+        });
+        if (statusBlock !== null) {
+          return { ok: false, reason: statusBlock };
+        }
+      }
       if (!beginShoppingMutation(detail, "status")) {
         return { ok: false, reason: "busy" };
       }
@@ -8905,10 +11891,21 @@
       var response = await http(
         "PATCH",
         "/api/shopping-lists/" + detail.id,
-        { json: { status: status }, timeoutMs: READ_TIMEOUT_MS }
+        {
+          json: { status: status },
+          timeoutMs: READ_TIMEOUT_MS,
+          recovery: {
+            kind: "mutation_recovery",
+            resource: { type: "shopping_list", list_id: detail.id },
+            operation: "shopping_list_status",
+          },
+        }
       );
       if (mine !== epoch) {
         endShoppingMutation(detail);
+        return { ok: false, reason: "stale" };
+      }
+      if (isStaleOutcome(response)) {
         return { ok: false, reason: "stale" };
       }
       detail.statusBusy = false;
@@ -8918,9 +11915,17 @@
         handleAuthLost();
         return { ok: false, reason: "auth" };
       }
+      if (response && response.kind === "blocked") {
+        detail.statusBusy = false;
+        endShoppingMutation(detail);
+        return { ok: false, reason: response.block || "blocked" };
+      }
       if (outcome.type === "ok") {
         var item = normalizeShoppingDetail(outcome.body);
         if (item !== null && item.id === detail.id) {
+          if (exactMode()) {
+            resolveRecoveryFor(response);
+          }
           target = shoppingOutcomeDetail(detail);
           applyShoppingDetail(target, item);
           rememberShoppingSummary(target.item);
@@ -8930,6 +11935,9 @@
           return { ok: true };
         }
         outcome = { type: "uncertain", text: TEXT.unexpected, correlationId: null };
+      }
+      if (exactMode() && outcome.type !== "uncertain" && outcome.type !== "auth") {
+        resolveRecoveryFor(response);
       }
       if (outcome.type === "not_found") {
         endShoppingMutation(detail);
@@ -8989,6 +11997,16 @@
       if (detail === null || deleting === null || deleting.phase === "deleting") {
         return { ok: false, reason: "not_asked" };
       }
+      if (exactMode()) {
+        var deleteListBlock = continuityMutationBlock({
+          category: "operation",
+          operation: "shopping_list_delete",
+          resource: { type: "shopping_list", list_id: detail.id },
+        });
+        if (deleteListBlock !== null) {
+          return { ok: false, reason: deleteListBlock };
+        }
+      }
       if (!beginShoppingMutation(detail, "delete")) {
         return { ok: false, reason: "busy" };
       }
@@ -8999,9 +12017,17 @@
       emit();
       var response = await http("DELETE", "/api/shopping-lists/" + id, {
         timeoutMs: READ_TIMEOUT_MS,
+        recovery: {
+          kind: "mutation_recovery",
+          resource: { type: "shopping_list", list_id: id },
+          operation: "shopping_list_delete",
+        },
       });
       if (mine !== epoch) {
         endShoppingMutation(detail);
+        return { ok: false, reason: "stale" };
+      }
+      if (isStaleOutcome(response)) {
         return { ok: false, reason: "stale" };
       }
       var outcome = classifyShoppingWrite(response);
@@ -9009,6 +12035,14 @@
         endShoppingMutation(detail);
         handleAuthLost();
         return { ok: false, reason: "auth" };
+      }
+      if (response && response.kind === "blocked") {
+        deleting.phase = "asking";
+        endShoppingMutation(detail);
+        return { ok: false, reason: response.block || "blocked" };
+      }
+      if (exactMode() && (outcome.type === "removed" || outcome.type === "not_found")) {
+        resolveRecoveryFor(response);
       }
       if (outcome.type === "removed" || outcome.type === "not_found") {
         // The confirmation is the server's, whatever the page has shown since: the summary
@@ -9071,13 +12105,42 @@
         return false;
       }
       logoutPrincipal = expected;
+      var continuityLogout =
+        exactMode() || continuity.marker !== null || gate.state().generation !== null || pendingLogoutMarker !== null;
+      var logoutMarker = continuity.marker || gate.state().generation || pendingLogoutMarker;
+      gate.noteLogout();
+      if (continuityLogout) {
+        // New client: cleanup of known private formats follows Contract 8.2(6)(c) only
+        // once the logout is confirmed; an unconfirmed request leaves storage intact.
+        if (logoutMarker) {
+          pendingLogoutMarker = logoutMarker;
+        }
+      } else if (logoutMarker && storage) {
+        var legacyLogoutCleanup = Storage.cleanupLogout(storage, logoutMarker);
+        if (!legacyLogoutCleanup.ok) {
+          continuity.cleanupFailed = true;
+          continuity.storageUnavailable = true;
+        }
+      }
+      continuityToken = null;
+      continuity.marker = null;
+      continuity.guardUnavailable = false;
+      continuity.negotiationRefused = false;
+      continuity.v1Records = [];
+      recoveryByTurn = {};
+      detachedBoundTurns = {};
+      storeV2.unload();
       epoch++;
       generation++;
+      verificationInFlightSeq = null;
+      verifyingEpoch = null;
       principal = null;
       sessionEndsAt = null;
       cancelAllTimers();
       resetData();
-      store.clear();
+      if (!continuityLogout) {
+        store.clear();
+      }
       var mine = epoch;
       state.screen = "signing_out";
       emit();
@@ -9089,11 +12152,20 @@
         return false;
       }
       if (response.kind === "http" && ((response.status >= 200 && response.status < 300) || response.status === 401)) {
+        if (continuityLogout && storage) {
+          var logoutCleanup = Storage.cleanupLogout(storage, pendingLogoutMarker);
+          if (!logoutCleanup.ok) {
+            continuity.cleanupFailed = true;
+            continuity.storageUnavailable = true;
+          }
+        }
+        pendingLogoutMarker = null;
         logoutPrincipal = null;
         showLogin({ kind: "info", text: TEXT.loggedOut });
         return true;
       }
       if (response.kind === "http" && response.status === 409 && readAuthCode(response) === "session_mismatch") {
+        pendingLogoutMarker = null;
         logoutPrincipal = null;
         showUnavailable({ text: TEXT.logoutMismatch, correlationId: null, retry: "start" });
         return false;
@@ -9256,6 +12328,142 @@
       }
     }
 
+    function recoveryOperationLabel(operation) {
+      switch (operation) {
+        case "favorite_save":
+          return "Сохранение рецепта";
+        case "favorite_edit":
+          return "Изменение рецепта";
+        case "favorite_delete":
+          return "Удаление рецепта";
+        case "conversation_create":
+          return "Создание диалога";
+        case "conversation_rename":
+          return "Переименование диалога";
+        case "conversation_delete":
+          return "Удаление диалога";
+        case "shopping_list_create":
+          return "Сохранение списка покупок";
+        case "shopping_list_status":
+          return "Изменение статуса списка покупок";
+        case "shopping_list_delete":
+          return "Удаление списка покупок";
+        case "shopping_item_add":
+          return "Добавление пункта списка";
+        case "shopping_item_edit":
+          return "Изменение пункта списка";
+        case "shopping_item_delete":
+          return "Удаление пункта списка";
+        case "profile_update":
+          return "Изменение профиля";
+        default:
+          return "Операция";
+      }
+    }
+
+    function isFullShoppingCreation(record) {
+      return (
+        record.kind === "mutation_recovery" &&
+        record.resource &&
+        record.resource.type === "shopping_list" &&
+        record.resource.list_id === null &&
+        record.operation === undefined
+      );
+    }
+
+    // PP-01-A2-3 WP-2 F5: the minimum recovery actions the person can take. Only the
+    // closed per-record labels/disclosures are exposed (no question text, key, source
+    // identity, payload or other private fields).
+    function recoveryItems() {
+      if (!exactMode() || !storageUsable()) {
+        return [];
+      }
+      var items = [];
+      var records = storeV2.records();
+      records.forEach(function (record) {
+        if (!record || typeof record.local_attempt_id !== "string") {
+          return;
+        }
+        if (record.kind === "pending_turn") {
+          if (record.intent !== "bound") {
+            return; // an ordinary pending turn is acted on in its conversation thread
+          }
+          items.push({
+            id: record.local_attempt_id,
+            label: "Вопрос по рецепту не подтвержден.",
+            disclosure: TEXT.recoveryBoundTurn,
+            canRecoverShopping: false,
+            recoverLabel: null,
+            resolveLabel: TEXT.recoveryResolve,
+          });
+          return;
+        }
+        if (record.kind === "uncertainty") {
+          if (record.intent === "ordinary") {
+            items.push({
+              id: record.local_attempt_id,
+              label: "Вопрос в диалоге остался неподтвержденным.",
+              disclosure: TEXT.recoveryPendingAged,
+              canRecoverShopping: false,
+              recoverLabel: null,
+              resolveLabel: TEXT.recoveryResolve,
+            });
+            return;
+          }
+          if (record.intent === "bound") {
+            items.push({
+              id: record.local_attempt_id,
+              label: "Вопрос по рецепту остался неподтвержденным.",
+              disclosure: TEXT.recoveryBoundAged,
+              canRecoverShopping: false,
+              recoverLabel: null,
+              resolveLabel: TEXT.recoveryResolve,
+            });
+            return;
+          }
+          if (record.operation === "shopping_list_create") {
+            // WP-2 AC-11 / OD-04: an aged Shopping creation indicator blocks distinct new
+            // list creations until explicitly resolved; the disclosure states that hold.
+            items.push({
+              id: record.local_attempt_id,
+              label: "Сохранение списка покупок осталось неподтвержденным.",
+              disclosure: TEXT.recoveryShoppingCreateAged,
+              canRecoverShopping: false,
+              recoverLabel: null,
+              resolveLabel: TEXT.recoveryResolve,
+            });
+            return;
+          }
+          var agedLabel = recoveryOperationLabel(record.operation);
+          items.push({
+            id: record.local_attempt_id,
+            label: agedLabel + " осталось неподтвержденным.",
+            disclosure: TEXT.recoveryAgedMutation,
+            canRecoverShopping: false,
+            recoverLabel: null,
+            resolveLabel: TEXT.recoveryResolve,
+          });
+          return;
+        }
+        if (record.kind !== "mutation_recovery") {
+          return;
+        }
+        var shoppingCreate = isFullShoppingCreation(record);
+        var label = shoppingCreate
+          ? "Сохранение списка покупок не подтверждено."
+          : recoveryOperationLabel(record.operation) + " не подтверждено.";
+        items.push({
+          id: record.local_attempt_id,
+          label: label,
+          disclosure: shoppingCreate ? TEXT.recoveryShoppingCreate : TEXT.recoveryMutation,
+          canRecoverShopping: shoppingCreate,
+          recoverLabel: shoppingCreate ? TEXT.recoveryRetryShopping : null,
+          resolveLabel: TEXT.recoveryResolve,
+        });
+      });
+      return items;
+    }
+
     function describePending(turn, now, thread) {
       var item = {
         type: "pending",
@@ -9267,6 +12475,7 @@
         note: "",
         warning: turn.saved === false ? TEXT.notSaved : "",
         correlationId: null,
+        disclosure: "",
         actions: [],
         busy: false,
       };
@@ -9280,7 +12489,12 @@
         item.note = uncertainNote(turn, looksFinished(thread, turn));
         item.busy = turn.checking;
         item.correlationId = turn.failure ? turn.failure.correlationId : null; // (the application's own 5xx)
-        item.actions = ["retry"]; // never "edit": the key is all there is to find out what became of it
+        var exactOrdinary =
+          exactMode() && turn.v2 === true && turn.intent !== "bound";
+        item.actions = exactOrdinary ? ["retry", "abandon"] : ["retry"];
+        if (exactOrdinary) {
+          item.disclosure = TEXT.abandonDisclosure;
+        }
       } else if (turn.phase === "rejected") {
         item.note = (turn.failure && turn.failure.text) || TEXT.unexpected;
         item.correlationId = turn.failure ? turn.failure.correlationId : null;
@@ -9682,12 +12896,13 @@
     // the page can read it, with nothing of the conversations in it -- not the list, not the
     // title, not a message, not a note, not the state of the composer.
     function heldView() {
-      var checking = state.gate.phase === "checking";
+      var held = state.gate || { phase: "checking", failure: null };
+      var checking = held.phase === "checking";
       return {
         screen: checking ? "verifying" : "unverified",
         generation: generation,
         notice: null,
-        failure: checking ? null : state.gate.failure,
+        failure: checking ? null : held.failure,
         banner: null,
         section: "chats",
         favorites: { status: "idle", error: null, items: [], current: null },
@@ -9738,6 +12953,7 @@
           maxLength: MAX_CONVERSATION_TITLE,
         },
         list: { status: "idle", error: null, hasMore: false, draftCurrent: false, deleting: null, items: [] },
+        recovery: [],
         thread: {
           id: null,
           status: "ready",
@@ -9755,7 +12971,14 @@
     }
 
     function getView() {
-      if (state.screen === "app" && state.gate) {
+      if (
+        state.screen === "app" &&
+        (state.gate ||
+          continuity.negotiationRefused ||
+          continuity.guardUnavailable ||
+          bootstrapBlocked ||
+          (continuityToken === Identity.CONTINUITY_TOKEN && !gate.isOpen()))
+      ) {
         return heldView();
       }
       var now = nowFn();
@@ -9851,8 +13074,17 @@
         blockedText: titleIsBlocked ? TEXT.titleUnconfirmed : null,
         maxLength: MAX_CONVERSATION_TITLE,
       };
+      view.recovery = recoveryItems();
       var thread = current === null ? null : state.threads[current] || null;
       var turn = current === null ? null : state.pending[current] || null;
+      var boundNonBlocking =
+        Boolean(turn) &&
+        exactMode() &&
+        turn.v2 === true &&
+        turn.intent === "bound" &&
+        turn.phase !== "sending" &&
+        turn.phase !== "waiting";
+      var blockingTurn = turn !== null && !boundNonBlocking;
       var timeline = buildTimeline(thread, turn, now);
       view.thread = {
         id: current,
@@ -9881,7 +13113,7 @@
       var hint = "";
       if (!readable) {
         hint = thread && thread.error ? TEXT.historyUnavailable : TEXT.historyLoading;
-      } else if (turn) {
+      } else if (blockingTurn) {
         if (turn.phase === "sending" || turn.phase === "waiting") {
           hint = "Дождись ответа помощника.";
         } else if (turn.phase === "uncertain") {
@@ -9893,7 +13125,7 @@
         hint = "Дождись ответа помощника.";
       }
       view.composer = {
-        locked: state.creating || Boolean(turn) || working || !readable,
+        locked: state.creating || blockingTurn || working || !readable,
         creating: state.creating,
         hint: hint,
         error: state.composerError,
@@ -10054,6 +13286,26 @@
       checkSession: checkSession,
       idle: idle,
       getView: getView,
+      // PP-01-A2-3 WP-2: the continuity/identity state and explicit recovery actions.
+      continuityState: continuityState,
+      recoveries: function () {
+        if (!exactMode() || !storageUsable()) {
+          return [];
+        }
+        return storeV2.records().map(function (record) {
+          return JSON.parse(JSON.stringify(record));
+        });
+      },
+      resolveRecovery: resolveRecovery,
+      recoverShoppingCreation: function (localAttemptId) {
+        return track(recoverShoppingCreation(localAttemptId));
+      },
+      reconcileTurn: function (id) {
+        return track(reconcileContinuity(id));
+      },
+      retryBoundTurn: function (id) {
+        return track(boundRecovery(id));
+      },
       // for tests
       _state: function () {
         return state;
@@ -10465,6 +13717,7 @@
   }
 
   return {
+    ASSET_GENERATION: ASSET_GENERATION,
     MAX_MESSAGE_LENGTH: MAX_MESSAGE_LENGTH,
     MAX_PROFILE_NAME: MAX_PROFILE_NAME,
     MAX_CONVERSATION_TITLE: MAX_CONVERSATION_TITLE,

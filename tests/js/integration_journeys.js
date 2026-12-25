@@ -101,6 +101,11 @@ function page(base, cookie, { storage = new Storage() } = {}) {
     clearTimeout,
     now: () => Date.now(),
     AbortController,
+    assetGeneration: Logic.ASSET_GENERATION,
+    // These journeys exercise the legacy/legacy artifact pair against a live server with
+    // no continuity key configured (its /auth/me has no marker). The production page
+    // never passes legacyClient; its default markerless bootstrap fails closed.
+    legacyClient: true,
   });
   const view = () => ctl.getView();
   return {

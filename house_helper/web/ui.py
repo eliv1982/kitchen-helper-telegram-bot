@@ -48,12 +48,35 @@ STATIC_DIR = Path(__file__).parent / "static"
 # The published name and the media type of every file under /static. Nothing else is served.
 ASSETS: dict[str, str] = {
     "app.css": "text/css; charset=utf-8",
+    "identity.js": "text/javascript; charset=utf-8",
+    "storage.js": "text/javascript; charset=utf-8",
     "chat-logic.js": "text/javascript; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
     "icon.svg": "image/svg+xml",
     "fedya-full.webp": "image/webp",
     "fedya-portrait.webp": "image/webp",
 }
+
+# PP-01-A2-3 WP-2 OD-05: the paired asset generation. The shell and every script file carry
+# the same deterministic digest of the four JavaScript files (their own generation lines
+# removed); a shell cached from one generation talking to scripts of another is refused
+# before any exact mutation. ETags/revalidation cannot change a running tab.
+JS_ASSETS = ("identity.js", "storage.js", "chat-logic.js", "app.js")
+
+
+def asset_generation() -> str:
+    digest = hashlib.sha256()
+    for name in JS_ASSETS:
+        text = (STATIC_DIR / name).read_text(encoding="utf-8")
+        lines = [
+            line
+            for line in text.splitlines()
+            if line.strip() and "var ASSET_GENERATION = " not in line
+        ]
+        digest.update((name + "\n").encode("utf-8"))
+        digest.update("\n".join(lines).encode("utf-8"))
+        digest.update(b"\n")
+    return digest.hexdigest()[:32]
 
 CONTENT_SECURITY_POLICY = "; ".join(
     [
@@ -133,7 +156,7 @@ _SHELL = f"""\
 <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
 <link rel="stylesheet" href="/static/app.css">
 </head>
-<body data-telegram="@TELEGRAM_FLAG@" data-email="@EMAIL_FLAG@" data-max-length="@MAX_LENGTH@" data-structured-recipes="@STRUCTURED_RECIPES_FLAG@" data-recipe-reader="@RECIPE_READER_FLAG@">
+<body data-telegram="@TELEGRAM_FLAG@" data-email="@EMAIL_FLAG@" data-max-length="@MAX_LENGTH@" data-structured-recipes="@STRUCTURED_RECIPES_FLAG@" data-recipe-reader="@RECIPE_READER_FLAG@" data-asset-generation="@ASSET_GENERATION@">
 <div id="announcer" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
 <div id="alerter" class="visually-hidden" role="alert" aria-atomic="true"></div>
 <noscript>
@@ -174,6 +197,10 @@ _SHELL = f"""\
     </div>
     <button id="logout" class="btn btn-onblue" type="button">Выйти</button>
   </header>
+  <section id="recovery-panel" class="recovery-panel" aria-labelledby="recovery-title" hidden>
+    <h2 id="recovery-title" class="visually-hidden">Незавершенные операции</h2>
+    <ul id="recovery-list" class="recovery-list"></ul>
+  </section>
   <div class="workspace">
     <nav id="sidebar" class="sidebar" aria-label="Диалоги, избранное, покупки и профиль">
       <div class="tabs" role="group" aria-label="Раздел">
@@ -276,8 +303,10 @@ _SHELL = f"""\
   <p id="help-text" class="hint"></p>
 </div>
 
-<script src="/static/chat-logic.js"></script>
-<script src="/static/app.js"></script>
+<script src="/static/identity.js?v=@ASSET_GENERATION@"></script>
+<script src="/static/storage.js?v=@ASSET_GENERATION@"></script>
+<script src="/static/chat-logic.js?v=@ASSET_GENERATION@"></script>
+<script src="/static/app.js?v=@ASSET_GENERATION@"></script>
 </body>
 </html>
 """
@@ -310,6 +339,7 @@ def render_shell(
         .replace("@MAX_LENGTH@", html.escape(str(int(max_length)), quote=True))
         .replace("@STRUCTURED_RECIPES_FLAG@", "1" if structured_recipes else "0")
         .replace("@RECIPE_READER_FLAG@", "1" if recipe_reader else "0")
+        .replace("@ASSET_GENERATION@", asset_generation())
         .replace("@LOGIN@", login)
     )
 
