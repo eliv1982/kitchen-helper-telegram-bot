@@ -38,7 +38,7 @@
   // The paired asset generation constant. ui.py writes the shell's data-asset-generation
   // from the same deterministic digest of the four script files (with their generation
   // lines removed); a mismatched shell/script pair fails before exact mutation.
-  var ASSET_GENERATION = "437cc3806a16c5cf52ceac1b161d1a7f";
+  var ASSET_GENERATION = "c3535305207a9d913ce57d8526efec2e";
 
   // --- wire names and tokens (Contract 3.2, 3.12, 4.1, 7.6) ------------------------------
 

@@ -12,12 +12,14 @@
 (function () {
   "use strict";
 
-  var ASSET_GENERATION = "437cc3806a16c5cf52ceac1b161d1a7f";
+  var ASSET_GENERATION = "c3535305207a9d913ce57d8526efec2e";
 
   var Logic = window.HouseHelperLogic;
   var Identity = window.HouseHelperIdentity;
   var Storage = window.HouseHelperStorage;
+  var Reader = window.HouseHelperReader;
   var body = document.body;
+  var readerFlag = body.getAttribute("data-recipe-reader") === "1";
 
   // PP-01-A2-3 WP-2 OD-05: the paired shell/script generation. The shell writes its
   // generation into <body data-asset-generation>; every script file carries the same
@@ -32,6 +34,10 @@
       Identity.ASSET_GENERATION === Logic.ASSET_GENERATION &&
       Storage &&
       Storage.ASSET_GENERATION === Logic.ASSET_GENERATION &&
+      (!readerFlag ||
+        (Reader &&
+          Reader.ASSET_GENERATION === Logic.ASSET_GENERATION &&
+          typeof Reader.createState === "function")) &&
       shellGeneration === Logic.ASSET_GENERATION
   );
   if (!assetsPaired) {
@@ -127,6 +133,25 @@
     recipe: byId("recipe"),
     recipeTitle: byId("recipe-title"),
     recipeBody: byId("recipe-body"),
+    reader: byId("reader"),
+    readerTitle: byId("reader-title"),
+    readerBody: byId("reader-body"),
+    readerStatus: byId("reader-status"),
+    readerNav: byId("reader-nav"),
+    readerBack: byId("reader-back"),
+    readerForward: byId("reader-forward"),
+    readerChatToggle: byId("reader-chat-toggle"),
+    readerClose: byId("reader-close"),
+    readerReturn: byId("reader-return"),
+    composerContext: byId("composer-context"),
+    composerContextLabel: byId("composer-context-label"),
+    composerContextToggle: byId("composer-context-toggle"),
+    composerConsent: byId("composer-consent"),
+    composerConsentText: byId("composer-consent-text"),
+    composerConsentRecipe: byId("composer-consent-recipe"),
+    composerConsentQuestion: byId("composer-consent-question"),
+    composerConsentConfirm: byId("composer-consent-confirm"),
+    composerConsentCancel: byId("composer-consent-cancel"),
     banner: byId("banner"),
     recoveryPanel: byId("recovery-panel"),
     recoveryList: byId("recovery-list"),
@@ -152,6 +177,9 @@
   // The server's structured-recipe switch (public feature flag): when it is off the page
   // offers no per-recipe Save control, even for an answer that has stored recipes.
   var structuredRecipes = body.getAttribute("data-structured-recipes") === "1";
+  // WP-3: the Recipe Reader switch (the shell's data-recipe-reader). With the switch off
+  // no Reader control is offered; ordinary chat, Favorites and Shopping are unchanged.
+  var readerEnabled = readerFlag;
 
   // --- small helpers ---------------------------------------------------------------------
 
@@ -275,6 +303,7 @@
     },
     maxLength: maxLength,
     structuredRecipes: structuredRecipes,
+    readerEnabled: readerEnabled,
     assetGeneration: shellGeneration,
     onChange: scheduleRender,
     announce: announce,
@@ -354,6 +383,9 @@
     if (lastViewGeneration !== view.generation) {
       lastViewGeneration = view.generation;
       invalidateAttachmentDom();
+      lastReaderKey = null;
+      readerScrollTop = 0;
+      heldReaderFocus = false;
     }
     region("screen", { screen: view.screen, notice: view.notice, failure: view.failure, generation: view.generation }, function (data) {
       drawScreens(data);
@@ -434,7 +466,16 @@
       region("thread", view.thread, function (thread) {
         drawThread(thread, view.currentId);
       });
+      region("reader", view.reader, drawReader);
+      region("composerContext", view.composer.context || null, drawComposerContext);
+      region("composerConsent", view.composer.consent || null, drawComposerConsent);
       region("composer", view.composer, drawComposer);
+      if (heldReaderFocus) {
+        heldReaderFocus = false;
+        if (wantFocus === null && document.activeElement === document.body && view.reader.visible) {
+          wantFocus = "reader";
+        }
+      }
       applyWantedFocus();
     }
   }
@@ -527,6 +568,14 @@
       if (!els.recipe.hidden) {
         els.recipeTitle.focus();
       }
+    } else if (wanted === "reader") {
+      if (!els.reader.hidden) {
+        els.readerTitle.focus({ preventScroll: true });
+      }
+    } else if (wanted === "chat-title") {
+      if (!els.chat.hidden) {
+        els.chatTitle.focus();
+      }
     } else if (wanted === "profile") {
       if (!els.profile.hidden) {
         els.profileTitle.focus();
@@ -549,8 +598,9 @@
       }
     } else if (wanted !== null && wanted.indexOf("source-glass-") === 0) {
       // A source glass chosen or repeated: the redrawn question keeps the keyboard on it.
-      if (!els.recipe.hidden) {
-        var glassInput = findByFocus(els.recipeBody, wanted);
+      var glassHost = !els.reader.hidden ? els.readerBody : !els.recipe.hidden ? els.recipeBody : null;
+      if (glassHost) {
+        var glassInput = findByFocus(glassHost, wanted);
         if (glassInput) {
           glassInput.focus();
         }
@@ -565,6 +615,13 @@
 
   function drawScreens(data) {
     var screen = data.screen;
+    var changed = screen !== lastScreen;
+    var held = screen === "verifying" || screen === "unverified";
+    if (changed && held && lastScreen === "app") {
+      heldDraft = { generation: data.generation, text: els.input.value };
+      rememberReaderScroll();
+      heldReaderFocus = lastReaderKey !== null && document.activeElement === els.readerTitle;
+    }
     drawn.section = null; // (the part in front is drawn again after every change of screen)
     var waiting = Object.prototype.hasOwnProperty.call(WAITING, screen);
     var apart = screen === "unavailable" || screen === "unverified";
@@ -592,10 +649,11 @@
     if (screen === "login") {
       drawNotice(els.loginNotice, data.notice);
     }
-    if (screen !== lastScreen) {
-      var held = screen === "verifying" || screen === "unverified";
-      if (held && lastScreen === "app") {
-        heldDraft = { generation: data.generation, text: els.input.value };
+    if (changed) {
+      if (!held && screen !== "app") {
+        lastReaderKey = null;
+        readerScrollTop = 0;
+        heldReaderFocus = false;
       }
       if (screen === "login") {
         els.loginTitle.focus();
@@ -636,8 +694,27 @@
         els.chatActions.hidden = true;
         els.chatDelete.hidden = true;
         drawn.favoriteList = drawn.recipe = drawn.shopping = null;
+        drawn.reader = drawn.composerContext = drawn.composerConsent = null;
         els.recipe.hidden = true;
         els.recipeTitle.textContent = "";
+        els.reader.hidden = true;
+        els.readerTitle.textContent = "";
+        els.readerStatus.textContent = "";
+        els.readerReturn.hidden = true;
+        clear(els.readerBody);
+        clear(els.readerNav);
+        els.readerNav.hidden = true;
+        els.app.className = "app";
+        els.composerContext.hidden = true;
+        els.composerContextLabel.textContent = "";
+        els.composerContextToggle.hidden = true;
+        els.composerConsent.hidden = true;
+        els.composerConsentText.textContent = "";
+        els.composerConsentRecipe.textContent = "";
+        els.composerConsentRecipe.hidden = true;
+        els.composerConsentQuestion.textContent = "";
+        els.composerConsentQuestion.hidden = true;
+        readerBodyReady = false;
         els.favoritesStatus.textContent = "";
         els.favoritesRetry.hidden = true;
         els.shopping.hidden = true;
@@ -2857,7 +2934,18 @@
   // nothing until "Применить" has the server's answer. Opening the field or typing into
   // it therefore never contradicts the conversion on the card.
   function sourceGlassChooser(current) {
+    var readerScope = current.scope === "reader";
     var measures = current.measures;
+    var applyGlass = function (value) {
+      return readerScope ? controller.setReaderGlass(value) : controller.setSourceGlass(value);
+    };
+    var syncGlassDraft = function (value) {
+      if (readerScope) {
+        controller.syncReaderGlassDraft(value);
+      } else {
+        controller.syncSourceGlassDraft(value);
+      }
+    };
     // The confirmed choice: its block is the one drawn, so this control never shows a
     // capacity whose conversion is not the one on the card. A choice under way is named
     // as pending; the confirmed one stays selected until its answer arrives.
@@ -2880,7 +2968,7 @@
       input.addEventListener("change", function () {
         if (input.checked) {
           wantFocus = id; // the redraw keeps the keyboard on the choice
-          controller.setSourceGlass(value);
+          applyGlass(value);
         }
       });
       return h("label", { class: "profile-choice", for: id }, [input, h("span", { text: label })]);
@@ -2895,7 +2983,7 @@
     var pending = current.sourceGlassPending !== null;
 
     var toggle = action(Logic.TEXT.sourceGlassOther, "btn-quiet", function () {
-      var now = controller.toggleSourceGlassOther();
+      var now = readerScope ? controller.toggleReaderGlassOther() : controller.toggleSourceGlassOther();
       // The redraw replaces the disclosure, so the keyboard follows it: into the field it
       // just opened, or back to the button that closed it.
       wantFocus = now && now.open ? otherId : "source-glass-other-toggle";
@@ -2927,7 +3015,7 @@
     }
     otherInput.addEventListener("input", function () {
       // Kept for the next redraw, not confirmed by existing: typing changes no selection.
-      controller.syncSourceGlassDraft(otherInput.value);
+      syncGlassDraft(otherInput.value);
       syncDraftHint();
     });
     syncDraftHint();
@@ -2942,8 +3030,8 @@
       error.hidden = true;
       otherInput.removeAttribute("aria-invalid");
       wantFocus = "source-glass-apply"; // the redraw keeps the keyboard here
-      controller.syncSourceGlassDraft(otherInput.value);
-      var result = controller.setSourceGlass(otherInput.value);
+      syncGlassDraft(otherInput.value);
+      var result = applyGlass(otherInput.value);
       if (result && typeof result.then === "function") {
         result.then(function (outcome) {
           // Nothing was drawn for a refusal that sent nothing: no redraw is coming to
@@ -2998,8 +3086,12 @@
     // that rested on a temporary capacity of this view is dropped -- the declared ones stay.
     var unknown = action(Logic.TEXT.sourceGlassUnknown, "btn-quiet", function () {
       // The control disappears with the question: the keyboard goes to the card's title.
-      wantFocus = "recipe";
-      controller.chooseUnknownSourceGlass();
+      wantFocus = readerScope ? "reader" : "recipe";
+      if (readerScope) {
+        controller.chooseUnknownReaderGlass();
+      } else {
+        controller.chooseUnknownSourceGlass();
+      }
     });
     unknown.setAttribute("id", "source-glass-unknown");
     unknown.setAttribute("data-focus", "source-glass-unknown");
@@ -3123,11 +3215,16 @@
         );
         var retryGlass = action(Logic.TEXT.retry, "btn-secondary", function () {
           var failed = current.sourceGlassError.value;
+          var readerScope = current.scope === "reader";
           if (failed === null) {
             // The re-read after «Не знаю» failed: ask again for the recipe as its own text
             // declares it, with no capacity assumed.
-            wantFocus = "recipe";
-            controller.retryFavoriteConversion();
+            wantFocus = readerScope ? "reader" : "recipe";
+            if (readerScope) {
+              controller.retryReaderMeasures();
+            } else {
+              controller.retryFavoriteConversion();
+            }
             return;
           }
           // The redraw that starts the retry keeps the keyboard on the choice it repeats.
@@ -3137,7 +3234,11 @@
               : failed === 250
                 ? "source-glass-250"
                 : "source-glass-other";
-          controller.setSourceGlass(failed);
+          if (readerScope) {
+            controller.setReaderGlass(failed);
+          } else {
+            controller.setSourceGlass(failed);
+          }
         });
         wrapper.appendChild(retryGlass);
       }
@@ -3151,8 +3252,13 @@
           h("p", { class: "notice notice-error", role: "alert", text: current.measuresError.text })
         );
         var retryMeasure = action(Logic.TEXT.retry, "btn-secondary", function () {
-          wantFocus = "recipe"; // the redraw replaces this button; the card's title takes the keyboard
-          controller.retryFavoriteConversion();
+          var readerScope = current.scope === "reader";
+          wantFocus = readerScope ? "reader" : "recipe"; // the redraw replaces this button
+          if (readerScope) {
+            controller.retryReaderMeasures();
+          } else {
+            controller.retryFavoriteConversion();
+          }
         });
         wrapper.appendChild(retryMeasure);
       }
@@ -3794,6 +3900,25 @@
       } else if (item.favorite) {
         node.appendChild(favoriteActions(item.favorite, item.id, conversationId));
       }
+      if (item.readerRecipes && item.readerRecipes.length && readerEnabled && Reader) {
+        item.readerRecipes.forEach(function (opened) {
+          var readerRow = h("div", { class: "msg-actions msg-reader" });
+          readerRow.appendChild(
+            action(
+              Reader.TEXT.openAction,
+              "btn-quiet",
+              function () {
+                noteInteraction();
+                setDrawer(false, false);
+                wantFocus = "reader";
+                controller.openReader(conversationId, item.id, opened.position, opened.title, narrow && narrow.matches);
+              },
+              Reader.TEXT.openActionNamed.replace("{title}", opened.title)
+            )
+          );
+          node.appendChild(readerRow);
+        });
+      }
       return node;
     }
 
@@ -4063,6 +4188,329 @@
     lastThread = { id: conversationId, first: firstId, last: lastKey, welcome: isWelcome, welcomeSeen: welcomeSeen };
   }
 
+  // --- PP-01-A2-3 WP-3: the Adaptive Workspace Reader -----------------------------------------
+
+  var lastReaderKey = null;
+  var readerScrollTop = 0;
+  var readerBodyReady = false;
+  var heldReaderFocus = false;
+
+  function rememberReaderScroll() {
+    // A mobile transition or the session gate can hide the scrolling box. Keep the
+    // offset sampled from the rendered recipe until that same recipe is visible again.
+    if (
+      lastReaderKey !== null &&
+      readerBodyReady &&
+      (typeof els.readerBody.getClientRects !== "function" || els.readerBody.getClientRects().length > 0)
+    ) {
+      readerScrollTop = els.readerBody.scrollTop;
+    }
+  }
+  els.readerBody.addEventListener("scroll", rememberReaderScroll);
+
+  function readerNoticeNode(notice) {
+    if (!notice) {
+      return null;
+    }
+    return h("p", {
+      class: "notice reader-notice" + (notice.kind === "error" ? " notice-error" : ""),
+      role: notice.kind === "error" ? "alert" : "status",
+      text: notice.text,
+    });
+  }
+
+  function readerFavoriteControls(entry) {
+    var tuple = entry.tuple;
+    var fav = entry.savedFavorite;
+    var container = h("div", { class: "recipe-actions reader-actions" });
+    if (!tuple || !fav) {
+      return container;
+    }
+    if (fav.removeNotice) {
+      container.appendChild(
+        h("p", { class: "notice notice-error", role: "alert", text: fav.removeNotice.text })
+      );
+    }
+    if (fav.state === "saving") {
+      container.appendChild(
+        h("p", { class: "msg-note" }, [
+          h("span", { class: "spinner", "aria-hidden": "true" }),
+          h("span", { text: Logic.TEXT.recipeSaving }),
+        ])
+      );
+    } else if (fav.state === "saved" || fav.id) {
+      if (fav.state === "error" && fav.error) {
+        container.appendChild(h("p", { class: "msg-note msg-note-error", text: fav.error.text }));
+      }
+      container.appendChild(h("span", { class: "fav-mark", text: Reader.TEXT.favoriteSavedLabel }));
+      container.appendChild(
+        action(Reader.TEXT.favoriteOpen, "btn-quiet", function () {
+          openFavorite(fav.id);
+        }, "Открыть сохраненный рецепт")
+      );
+      if (fav.removing === null) {
+        if (!fav.reviewRequired) {
+          var remove = action(Reader.TEXT.favoriteRemove, "btn-quiet", function () {
+            wantFocus = "keep";
+            controller.askReaderRemoveFavorite();
+          });
+          focusNodes.remove = remove;
+          container.appendChild(remove);
+        }
+      } else if (fav.removing.phase === "removing") {
+        container.appendChild(
+          h("p", { class: "loading" }, [
+            h("span", { class: "spinner", "aria-hidden": "true" }),
+            document.createTextNode(Logic.TEXT.removing),
+          ])
+        );
+      } else {
+        var question = h("div", { class: "confirm", role: "group", "aria-label": Reader.TEXT.favoriteRemoveAsk });
+        question.appendChild(
+          h("p", {
+            class: "confirm-text",
+            text: fav.removing.error ? fav.removing.error.text : Reader.TEXT.favoriteRemoveAsk,
+          })
+        );
+        if (fav.removing.error && fav.removing.error.correlationId) {
+          question.appendChild(
+            h("p", { class: "hint", text: Logic.TEXT.correlation.replace("{id}", fav.removing.error.correlationId) })
+          );
+        }
+        var confirmRow = h("div", { class: "msg-actions" });
+        confirmRow.appendChild(
+          action(
+            fav.removing.error ? Logic.TEXT.retry : Reader.TEXT.favoriteRemoveConfirm,
+            "btn-danger",
+            function () {
+              controller.removeFavorite();
+            }
+          )
+        );
+        var keep = action(Reader.TEXT.favoriteRemoveKeep, "btn-quiet", function () {
+          wantFocus = "remove";
+          controller.cancelRemoveFavorite();
+        });
+        focusNodes.keep = keep;
+        confirmRow.appendChild(keep);
+        question.appendChild(confirmRow);
+        container.appendChild(question);
+        if (fav.removing.error) {
+          alertText(fav.removing.error.text);
+        }
+      }
+    } else {
+      if (fav.state === "error" && fav.error) {
+        container.appendChild(h("p", { class: "msg-note msg-note-error", text: fav.error.text }));
+      }
+      var saveLabel = filledText(Reader.TEXT.favoriteSaveAction, { title: shortTitle(entry.title || "") });
+      container.appendChild(
+        action(saveLabel, "btn-quiet", function () {
+          controller.keepFavorite(tuple.conversationId, tuple.messageId, tuple.position);
+        }, saveLabel)
+      );
+    }
+    if (entry.canonical) {
+      container.appendChild(
+        action(Reader.TEXT.shoppingAction, "btn-quiet", function () {
+          if (!leaveShoppingDraft()) {
+            return;
+          }
+          noteInteraction();
+          controller
+            .beginShoppingDraftFromRecipe(tuple.conversationId, tuple.messageId, tuple.position)
+            .then(function (result) {
+              if (result && result.ok) {
+                setDrawer(false, false);
+                els.shoppingTitle.focus();
+              }
+            });
+        }, "Составить список покупок: " + (entry.title || ""))
+      );
+    }
+    return container;
+  }
+
+  function drawReader(reader) {
+    rememberReaderScroll();
+    var tuple = reader && reader.tuple;
+    var key = tuple ? tuple.conversationId + "|" + String(tuple.messageId) + "|" + String(tuple.position) : null;
+    if (key !== lastReaderKey) {
+      lastReaderKey = key;
+      readerScrollTop = 0;
+    }
+    readerBodyReady = false;
+    if (!reader || !reader.enabled) {
+      els.reader.hidden = true;
+      els.readerReturn.hidden = true;
+      els.app.className = "app";
+      return;
+    }
+    var visible = reader.visible === true;
+    els.reader.hidden = !visible;
+    els.app.className =
+      "app" + (visible ? " reader-open " + (reader.chatVisible ? "reader-chat-visible" : "reader-chat-hidden") : "");
+    els.readerReturn.hidden = !(visible && reader.chatVisible && narrow !== null && narrow.matches);
+    if (!visible) {
+      return;
+    }
+    els.readerTitle.textContent = reader.title || Reader.TEXT.paneTitle;
+    els.readerBack.hidden = !reader.nav.canBack;
+    els.readerForward.hidden = !reader.nav.canForward;
+    els.readerBack.setAttribute("aria-disabled", reader.nav.canBack ? "false" : "true");
+    els.readerForward.setAttribute("aria-disabled", reader.nav.canForward ? "false" : "true");
+    els.readerChatToggle.textContent = reader.chatVisible
+      ? Reader.TEXT.conversationToggleHide
+      : Reader.TEXT.conversationToggleShow;
+    els.readerChatToggle.setAttribute("aria-expanded", reader.chatVisible ? "true" : "false");
+    els.readerStatus.textContent =
+      reader.nav.count > 1
+        ? filledText(Reader.TEXT.navPosition, { index: reader.nav.index + 1, total: reader.nav.count })
+        : "";
+    clear(els.readerNav);
+    els.readerNav.hidden = reader.nav.count < 2;
+    if (!els.readerNav.hidden) {
+      reader.nav.entries.forEach(function (entry) {
+        var navButton = h(
+          "button",
+          {
+            class: "btn btn-quiet reader-nav-item" + (entry.current ? " reader-nav-current" : ""),
+            type: "button",
+            "aria-current": entry.current ? "true" : false,
+            text: entry.title,
+          }
+        );
+        navButton.addEventListener("click", function () {
+          noteInteraction();
+          if (!entry.current) {
+            wantFocus = "reader";
+            controller.readerNavTo(entry.index);
+          }
+        });
+        els.readerNav.appendChild(navButton);
+      });
+    }
+    clear(els.readerBody);
+    var box = els.readerBody;
+    if (!reader.active) {
+      return;
+    }
+    if (reader.status === "loading") {
+      box.appendChild(
+        h("p", { class: "loading" }, [
+          h("span", { class: "spinner", "aria-hidden": "true" }),
+          document.createTextNode(Reader.TEXT.loading),
+        ])
+      );
+      return;
+    }
+    if (reader.status === "error" || reader.status === "gone") {
+      var problem = h("div", { class: "empty" }, [
+        h("p", {
+          class: "notice notice-error",
+          role: "alert",
+          text: reader.error ? reader.error.text : Reader.TEXT.failed,
+        }),
+      ]);
+      if (reader.error && reader.error.correlationId) {
+        problem.appendChild(
+          h("p", { class: "hint", text: Logic.TEXT.correlation.replace("{id}", reader.error.correlationId) })
+        );
+      }
+      if (reader.status === "error") {
+        problem.appendChild(
+          action(Logic.TEXT.retry, "btn-primary", function () {
+            wantFocus = "reader";
+            controller.reloadReader();
+          })
+        );
+      }
+      box.appendChild(problem);
+      if (reader.error) {
+        alertText(reader.error.text);
+      }
+      return;
+    }
+    if (!reader.canonical) {
+      return;
+    }
+    if (reader.notice) {
+      var noticeNode = readerNoticeNode(reader.notice);
+      if (noticeNode) {
+        box.appendChild(noticeNode);
+      }
+    }
+    var current = {
+      scope: "reader",
+      kind: "structured",
+      title: reader.canonical.title,
+      servings: reader.canonical.servings,
+      ingredients: reader.canonical.ingredients,
+      steps: reader.canonical.steps,
+      notes: "",
+      measures: reader.measures,
+      measuresPending: reader.annotationsPending,
+      measuresError: reader.annotationsError,
+      sourceGlass: reader.sourceGlass,
+      sourceGlassUnknown: reader.sourceGlassUnknown === true,
+      sourceGlassPending: reader.sourceGlassPending,
+      sourceGlassError: reader.sourceGlassError,
+      sourceGlassOtherOpen: reader.sourceGlassOtherOpen === true,
+      sourceGlassDraft: reader.sourceGlassDraft,
+    };
+    box.appendChild(recipeContent(current));
+    if (
+      reader.annotationsStatus === "stale" ||
+      reader.annotationsStatus === "invalid" ||
+      reader.annotationsStatus === "fenced" ||
+      reader.annotationsError
+    ) {
+      box.appendChild(
+        action(Reader.TEXT.annotationsRetry, "btn-secondary", function () {
+          wantFocus = "reader";
+          controller.retryReaderMeasures();
+        })
+      );
+    }
+    box.appendChild(readerFavoriteControls(reader));
+    box.scrollTop = readerScrollTop;
+    readerBodyReady = true;
+  }
+
+  function drawComposerContext(context) {
+    if (!context || !context.present) {
+      els.composerContext.hidden = true;
+      els.composerContextLabel.textContent = "";
+      els.composerContextToggle.hidden = true;
+      els.composerContextToggle.textContent = "";
+      return;
+    }
+    els.composerContext.hidden = false;
+    els.composerContextLabel.textContent = context.label || "";
+    els.composerContextToggle.hidden = !context.action;
+    els.composerContextToggle.textContent = context.actionLabel || "";
+  }
+
+  function drawComposerConsent(consent) {
+    if (!consent) {
+      els.composerConsent.hidden = true;
+      els.composerConsentText.textContent = "";
+      els.composerConsentRecipe.textContent = "";
+      els.composerConsentRecipe.hidden = true;
+      els.composerConsentQuestion.textContent = "";
+      els.composerConsentQuestion.hidden = true;
+      return;
+    }
+    els.composerConsent.hidden = false;
+    els.composerConsentText.textContent = consent.text || "";
+    var recipeLine = consent.recipeTitle ? filledText(Reader.TEXT.consentRecipe, { title: consent.recipeTitle }) : "";
+    els.composerConsentRecipe.textContent = recipeLine;
+    els.composerConsentRecipe.hidden = !recipeLine;
+    var questionLine = consent.question ? filledText(Reader.TEXT.consentQuestion, { text: consent.question }) : "";
+    els.composerConsentQuestion.textContent = questionLine;
+    els.composerConsentQuestion.hidden = !questionLine;
+  }
+
   // The composer -----------------------------------------------------------------------------------------
 
   function drawComposer(composer) {
@@ -4173,6 +4621,7 @@
     // while the drawer covers them. Closing gives all of them back.
     els.chat.inert = isOpen;
     els.recipe.inert = isOpen;
+    els.reader.inert = isOpen;
     els.shopping.inert = isOpen;
     els.profile.inert = isOpen;
     if (isOpen) {
@@ -4207,6 +4656,8 @@
   if (narrow && narrow.addEventListener) {
     narrow.addEventListener("change", function () {
       setDrawer(false, false);
+      drawn.reader = null; // the narrow return control follows the width without auto-switching views
+      render();
     });
   }
 
@@ -4228,6 +4679,72 @@
   els.listRetry.addEventListener("click", function () {
     controller.reloadList();
   });
+  els.readerBack.addEventListener("click", function () {
+    noteInteraction();
+    wantFocus = "reader";
+    controller.readerBack();
+  });
+  els.readerForward.addEventListener("click", function () {
+    noteInteraction();
+    wantFocus = "reader";
+    controller.readerForward();
+  });
+  els.readerClose.addEventListener("click", function () {
+    noteInteraction();
+    controller.closeReader();
+    wantFocus = "chat-title";
+  });
+  els.readerChatToggle.addEventListener("click", function () {
+    noteInteraction();
+    if (narrow && narrow.matches) {
+      wantFocus = "chat-title";
+    }
+    controller.toggleReaderConversation();
+  });
+  els.readerReturn.addEventListener("click", function () {
+    noteInteraction();
+    setDrawer(false, false);
+    wantFocus = "reader";
+    controller.toggleReaderConversation();
+  });
+  els.composerContextToggle.addEventListener("click", function () {
+    noteInteraction();
+    var context = lastView && lastView.composer ? lastView.composer.context : null;
+    if (!context || !context.action) {
+      return;
+    }
+    if (context.action === "disengage") {
+      controller.disengageReaderIntent();
+    } else {
+      controller.reengageReaderIntent();
+    }
+  });
+  els.composerConsentConfirm.addEventListener("click", function () {
+    noteInteraction();
+    var pending = controller.confirmReaderConsent();
+    if (pending && typeof pending.then === "function") {
+      pending.then(function (result) {
+        if (result && result.ok) {
+          els.input.value = "";
+          autosize();
+          updateCounter();
+        } else if (result && result.reason === "consent_pending") {
+          return;
+        }
+      });
+    }
+  });
+  els.composerConsentCancel.addEventListener("click", function () {
+    noteInteraction();
+    var text = controller.cancelReaderConsent();
+    if (typeof text === "string" && !els.input.value.trim()) {
+      els.input.value = text;
+      autosize();
+      updateCounter();
+    }
+    els.input.focus();
+  });
+
   els.tabChats.addEventListener("click", function () {
     noteInteraction();
     controller.showSection("chats");

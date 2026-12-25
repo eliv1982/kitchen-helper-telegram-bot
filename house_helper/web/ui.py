@@ -50,6 +50,7 @@ ASSETS: dict[str, str] = {
     "app.css": "text/css; charset=utf-8",
     "identity.js": "text/javascript; charset=utf-8",
     "storage.js": "text/javascript; charset=utf-8",
+    "reader.js": "text/javascript; charset=utf-8",
     "chat-logic.js": "text/javascript; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
     "icon.svg": "image/svg+xml",
@@ -57,11 +58,13 @@ ASSETS: dict[str, str] = {
     "fedya-portrait.webp": "image/webp",
 }
 
-# PP-01-A2-3 WP-2 OD-05: the paired asset generation. The shell and every script file carry
-# the same deterministic digest of the four JavaScript files (their own generation lines
+# PP-01-A2-3 WP-2 OD-05 / WP-3: the paired asset generation. The shell and every script file
+# carry the same deterministic digest of the JavaScript files (their own generation lines
 # removed); a shell cached from one generation talking to scripts of another is refused
-# before any exact mutation. ETags/revalidation cannot change a running tab.
-JS_ASSETS = ("identity.js", "storage.js", "chat-logic.js", "app.js")
+# before any exact mutation. ETags/revalidation cannot change a running tab. WP-3 adds
+# reader.js; it is loaded only when the Recipe Reader switch is on, and the paired
+# generation covers it in every case.
+JS_ASSETS = ("identity.js", "storage.js", "reader.js", "chat-logic.js", "app.js")
 
 
 def asset_generation() -> str:
@@ -247,6 +250,7 @@ _SHELL = f"""\
     <main id="chat" class="chat" aria-labelledby="chat-title" hidden>
       <div class="chat-head">
         <h1 id="chat-title" class="chat-title" tabindex="-1"></h1>
+        <button id="reader-return" class="btn btn-quiet reader-return" type="button" hidden>К рецепту</button>
         <button id="help-toggle" class="btn btn-quiet chat-help-toggle" type="button"
                 aria-haspopup="dialog" aria-expanded="false" aria-controls="help-panel"
                 aria-label="Помощь">Помощь</button>
@@ -267,6 +271,19 @@ _SHELL = f"""\
       </div>
       <div id="messages" class="messages" role="log" aria-live="off" aria-label="Сообщения диалога" tabindex="0"></div>
       <form id="composer" class="composer" novalidate>
+        <div id="composer-context" class="composer-context" hidden>
+          <span id="composer-context-label" class="chip"></span>
+          <button id="composer-context-toggle" class="btn btn-quiet" type="button"></button>
+        </div>
+        <div id="composer-consent" class="composer-consent" hidden>
+          <p id="composer-consent-text" class="hint"></p>
+          <p id="composer-consent-recipe" class="hint" hidden></p>
+          <p id="composer-consent-question" class="hint" hidden></p>
+          <div class="composer-consent-actions">
+            <button id="composer-consent-confirm" class="btn btn-primary" type="button">Подтвердить и спросить</button>
+            <button id="composer-consent-cancel" class="btn btn-quiet" type="button">Отмена</button>
+          </div>
+        </div>
         <label class="visually-hidden" for="composer-input">Ваше сообщение</label>
         <div class="composer-row">
           <textarea id="composer-input" name="message" rows="1" lang="ru" autocomplete="off"
@@ -278,6 +295,20 @@ _SHELL = f"""\
         <p class="composer-meta"><span><span id="composer-hint" class="hint"></span> <span class="hint hint-keys">Ctrl+Enter — отправить</span></span><span id="counter" class="hint counter" aria-hidden="true"></span></p>
       </form>
     </main>
+    <section id="reader" class="chat reader-pane" aria-labelledby="reader-title" hidden>
+      <div class="reader-head">
+        <h1 id="reader-title" class="chat-title" tabindex="-1"></h1>
+        <div class="reader-tools" role="group" aria-label="Управление рецептом">
+          <button id="reader-back" class="btn btn-quiet" type="button" hidden>Назад</button>
+          <button id="reader-forward" class="btn btn-quiet" type="button" hidden>Вперед</button>
+          <button id="reader-chat-toggle" class="btn btn-quiet" type="button" aria-expanded="true">Диалог</button>
+          <button id="reader-close" class="btn btn-quiet" type="button">Закрыть рецепт</button>
+        </div>
+      </div>
+      <nav id="reader-nav" class="reader-nav" aria-label="История рецептов" hidden></nav>
+      <p id="reader-status" class="hint reader-status" role="status"></p>
+      <div id="reader-body" class="reader-body" tabindex="0"></div>
+    </section>
     <section id="recipe" class="chat recipe" aria-labelledby="recipe-title" hidden>
       <h1 id="recipe-title" class="chat-title" tabindex="-1"></h1>
       <div id="recipe-body" class="recipe-body" tabindex="0"></div>
@@ -305,7 +336,7 @@ _SHELL = f"""\
 
 <script src="/static/identity.js?v=@ASSET_GENERATION@"></script>
 <script src="/static/storage.js?v=@ASSET_GENERATION@"></script>
-<script src="/static/chat-logic.js?v=@ASSET_GENERATION@"></script>
+@READER_SCRIPT@<script src="/static/chat-logic.js?v=@ASSET_GENERATION@"></script>
 <script src="/static/app.js?v=@ASSET_GENERATION@"></script>
 </body>
 </html>
@@ -333,8 +364,14 @@ def render_shell(
         login = _EMAIL
     else:
         login = _NO_LOGIN
+    reader_script = (
+        '<script src="/static/reader.js?v=@ASSET_GENERATION@"></script>\n'
+        if recipe_reader
+        else ""
+    )
     return (
-        _SHELL.replace("@TELEGRAM_FLAG@", "1" if telegram else "0")
+        _SHELL.replace("@READER_SCRIPT@", reader_script)
+        .replace("@TELEGRAM_FLAG@", "1" if telegram else "0")
         .replace("@EMAIL_FLAG@", "1" if email else "0")
         .replace("@MAX_LENGTH@", html.escape(str(int(max_length)), quote=True))
         .replace("@STRUCTURED_RECIPES_FLAG@", "1" if structured_recipes else "0")

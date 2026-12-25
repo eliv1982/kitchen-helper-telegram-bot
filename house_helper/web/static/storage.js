@@ -36,7 +36,7 @@
 })(typeof self !== "undefined" ? self : this, function (Identity) {
   "use strict";
 
-  var ASSET_GENERATION = "437cc3806a16c5cf52ceac1b161d1a7f";
+  var ASSET_GENERATION = "c3535305207a9d913ce57d8526efec2e";
 
   var V1_KEY = "hh.pending.v1";
   var V2_PREFIX = "hh.v2.";

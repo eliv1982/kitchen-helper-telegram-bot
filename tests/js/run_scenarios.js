@@ -25,7 +25,8 @@ const scenarios = Object.assign(
   require("./logic_scenarios.js"),
   require("./identity_scenarios.js"),
   require("./pending_recovery_scenarios.js"),
-  require("./paired_asset_scenarios.js")
+  require("./paired_asset_scenarios.js"),
+  require("./reader_scenarios.js")
 );
 
 const TIMEOUT_MS = 20000;

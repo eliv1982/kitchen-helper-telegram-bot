@@ -680,6 +680,15 @@ textarea[aria-invalid="true"] {
   font-size: 0.95rem;
 }
 
+/* The way back from the mobile conversation view to the Reader that is open beside it:
+   the Reader's own toggle is hidden with the Reader on a narrow screen, so the visible
+   conversation carries this explicit return control instead. */
+.reader-return {
+  display: none;
+  flex: none;
+  min-height: 2.75rem;
+}
+
 /* The help dialog: a dimmed layer swallows the clicks meant for the page, and the dialog
    itself sits above it, centered, with its own scrolling. Neither the page nor the
    conversation scrolls while it is up, and the close button stays within reach on a
@@ -1127,6 +1136,10 @@ textarea[aria-invalid="true"] {
 
 .msg-favorite .msg-note {
   margin: 0;
+}
+
+.msg-reader {
+  flex-wrap: wrap;
 }
 
 .fav-mark {
@@ -1891,6 +1904,136 @@ textarea[aria-invalid="true"] {
   display: none;
 }
 
+/* --- PP-01-A2-3 WP-3: the Adaptive Workspace Reader ------------------------------------ */
+
+/* On a wide screen the Reader is recipe-first beside the still secondary conversation;
+   the conversation can be collapsed by an explicit control and is never mandatory as a
+   third column. The accepted WP-3 presentation parameters are measurable: the wide
+   split is 1.5fr Reader : 1fr conversation (the conversation starts collapsed when the
+   Reader opens and is shown only by an explicit control); the breakpoint is 52rem; the
+   view switch is immediate (no automatic transition or animation); the Reader keeps its
+   exact scroll position for the same recipe; navigation is bounded at 20 entries
+   (reader.js MAX_NAV_ENTRIES). On a narrow screen the Reader is a full-screen view with
+   explicit transitions between it and the conversation (no automatic switch on width
+   change). */
+.app.reader-open .workspace {
+  grid-template-columns: 21rem minmax(0, 1fr) minmax(0, 1.5fr);
+}
+
+.app.reader-open.reader-chat-hidden .workspace {
+  grid-template-columns: 21rem minmax(0, 1fr);
+}
+
+.app.reader-open.reader-chat-hidden #chat {
+  display: none;
+}
+
+html[data-text-size="large"] .app.reader-open .chat-head {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+html[data-text-size="large"] .app.reader-open .chat-head .chat-title {
+  flex-basis: 100%;
+}
+
+.reader-pane {
+  min-width: 0;
+}
+
+.reader-head {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem var(--recipe-gutter);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.reader-head .chat-title {
+  flex: 1 1 14rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0.4rem 0;
+  border-bottom: 0;
+  background: transparent;
+}
+
+.reader-tools {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.reader-nav {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding: 0.5rem var(--recipe-gutter);
+  border-bottom: 1px solid var(--line);
+  background: var(--pale);
+}
+
+.reader-nav-item {
+  min-height: 2.75rem;
+  max-width: 18rem;
+  overflow-wrap: anywhere;
+}
+
+.reader-nav-current {
+  color: var(--text);
+  background: var(--surface);
+}
+
+.reader-status {
+  margin: 0.4rem var(--recipe-gutter) 0;
+}
+
+.reader-status:empty {
+  margin: 0;
+}
+
+.reader-body {
+  flex: 1;
+  min-height: 0;
+  padding: 1rem var(--recipe-gutter);
+  overflow-y: auto;
+}
+
+.reader-content {
+  max-width: var(--recipe-column);
+}
+
+.reader-notice {
+  max-width: var(--recipe-column);
+}
+
+.composer-context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.5rem;
+}
+
+.composer-consent {
+  margin-bottom: 0.5rem;
+  padding: 0.6rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--pale);
+}
+
+.composer-consent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
 @media (max-width: 52rem) {
   /* Accepted mobile/tablet drawer layout: full-pane reading column, 1rem side gutters. */
   :root {
@@ -1985,6 +2128,31 @@ textarea[aria-invalid="true"] {
 
   .btn-send {
     min-width: 5.5rem;
+  }
+
+  /* WP-3: explicit full-screen transition between Reader and conversation. */
+  .app.reader-open .workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app.reader-open #reader {
+    display: flex;
+  }
+
+  .app.reader-open #chat {
+    display: none;
+  }
+
+  .app.reader-open.reader-chat-visible #chat {
+    display: flex;
+  }
+
+  .app.reader-open.reader-chat-visible #reader {
+    display: none;
+  }
+
+  .app.reader-open.reader-chat-visible .reader-return {
+    display: inline-flex;
   }
 }
 

@@ -25,7 +25,8 @@ LOGIC = (STATIC / "chat-logic.js").read_text(encoding="utf-8")
 CSS = (STATIC / "app.css").read_text(encoding="utf-8")
 IDENTITY = (STATIC / "identity.js").read_text(encoding="utf-8")
 STORAGE = (STATIC / "storage.js").read_text(encoding="utf-8")
-SCRIPTS = {"app.js": APP, "chat-logic.js": LOGIC, "identity.js": IDENTITY, "storage.js": STORAGE}
+READER = (STATIC / "reader.js").read_text(encoding="utf-8")
+SCRIPTS = {"app.js": APP, "chat-logic.js": LOGIC, "identity.js": IDENTITY, "storage.js": STORAGE, "reader.js": READER}
 
 
 def code_of(source: str) -> str:
@@ -118,8 +119,10 @@ def test_the_user_id_is_kept_to_tell_whose_page_it_is_and_is_never_sent():
     for line in code.splitlines():
         if re.search(r"http\(|json:|headers|\.body|Idempotency", line):
             assert not re.search(r"principal|userId|owner|user_id", line), line
+    # The bodies built from object literals: the message attempt's text is composed in a
+    # local body first so a bound question can add its exact recipe reference and, when
+    # explicitly confirmed, consent -- never an owner; the rest are unchanged.
     assert re.findall(r"json:\s*(\{[^}]*\})", code) == [
-        "{ text: turn.text }",
         "{}",
         "{ state: itemState }",
         "{ name: checked.name, amount: checked.amount }",
@@ -127,6 +130,14 @@ def test_the_user_id_is_kept_to_tell_whose_page_it_is_and_is_never_sent():
         "{ status: status }",
         "{ email: checked.address }",
     ]
+    # The message body adds only the recipe tuple and the exact confirmed consent fields.
+    assert "var body = { text: turn.text };" in code
+    assert "body.recipe = boundParts.recipe;" in code
+    assert "body.consent = boundParts.consent;" in code
+    assert "body.recipe = parts.recipe;" not in code
+    # The consent tuple built for a bound correction carries the exact values only.
+    assert "message_id: exact ? String(tuple.messageId) : Number(tuple.messageId)" not in code
+    assert "Reader.boundRecipeBody(" in code
     # PP-01-A1: the title write names its body through sendTitleMutation, and the two bodies
     # it can carry are the conversation's own title or its reset -- never an owner.
     assert '{ title: prepared.text }' in code and '{ title: null }' in code
@@ -560,28 +571,38 @@ def test_the_shell_and_every_script_carry_the_same_paired_asset_generation():
 
     generation = ui.asset_generation()
     assert len(generation) == 32 and all(c in "0123456789abcdef" for c in generation)
-    # The deterministic digest is over the four scripts with their own generation lines
-    # removed; whitespace-only lines do not affect it.
+    # The deterministic digest is over the scripts with their own generation lines
+    # removed; whitespace-only lines do not affect it. WP-3 adds reader.js to the paired
+    # set; it is loaded only when the Recipe Reader switch is on.
+    names = ("identity.js", "storage.js", "reader.js", "chat-logic.js", "app.js")
     digest = hashlib.sha256()
-    for name in ("identity.js", "storage.js", "chat-logic.js", "app.js"):
+    for name in names:
         text = (STATIC / name).read_text(encoding="utf-8")
         lines = [l for l in text.splitlines() if l.strip() and "var ASSET_GENERATION = " not in l]
         digest.update((name + "\n").encode("utf-8"))
         digest.update("\n".join(lines).encode("utf-8"))
         digest.update(b"\n")
     assert digest.hexdigest()[:32] == generation
-    for name in ("identity.js", "storage.js", "chat-logic.js", "app.js"):
+    for name in names:
         text = (STATIC / name).read_text(encoding="utf-8")
         assert f'var ASSET_GENERATION = "{generation}";' in text, name
     html = ui.render_shell(telegram=True, email=True)
     assert f'data-asset-generation="{generation}"' in html
     for name in ("identity.js", "storage.js", "chat-logic.js", "app.js"):
         assert f'<script src="/static/{name}?v={generation}"></script>' in html, name
+    assert f'<script src="/static/reader.js?v={generation}"></script>' not in html
     order = [html.index(f'<script src="/static/{name}?v={generation}"></script>') for name in ("identity.js", "storage.js", "chat-logic.js", "app.js")]
     assert order == sorted(order)
-    # The published static names include the two new modules.
+    reader_html = ui.render_shell(telegram=True, email=True, recipe_reader=True)
+    reader_order = [
+        reader_html.index(f'<script src="/static/{name}?v={generation}"></script>')
+        for name in names
+    ]
+    assert reader_order == sorted(reader_order)
+    # The published static names include the new modules.
     assert ui.ASSETS["identity.js"] == "text/javascript; charset=utf-8"
     assert ui.ASSETS["storage.js"] == "text/javascript; charset=utf-8"
+    assert ui.ASSETS["reader.js"] == "text/javascript; charset=utf-8"
 
 
 def test_the_page_removes_stale_attachment_dom_and_ignores_late_callbacks():

@@ -87,17 +87,18 @@
   if (typeof module === "object" && module !== null && module.exports) {
     var Identity = require("./identity.js");
     var Storage = require("./storage.js");
-    module.exports = factory(Identity, Storage);
+    var Reader = require("./reader.js");
+    module.exports = factory(Identity, Storage, Reader);
   } else {
-    root.HouseHelperLogic = factory(root.HouseHelperIdentity, root.HouseHelperStorage);
+    root.HouseHelperLogic = factory(root.HouseHelperIdentity, root.HouseHelperStorage, root.HouseHelperReader);
   }
-})(typeof self !== "undefined" ? self : this, function (Identity, Storage) {
+})(typeof self !== "undefined" ? self : this, function (Identity, Storage, Reader) {
   "use strict";
 
   // The paired asset generation constant (PP-01-A2-3 WP-2 OD-05): the same deterministic
   // digest ui.py writes into the shell and every script carries. A mismatch between the
   // shell's generation and the loaded scripts fails before exact mutation.
-  var ASSET_GENERATION = "437cc3806a16c5cf52ceac1b161d1a7f";
+  var ASSET_GENERATION = "c3535305207a9d913ce57d8526efec2e";
 
   // --- constants ----------------------------------------------------------------------
 
@@ -1661,12 +1662,25 @@
     if (typeof body.message === "string" && body.message.length > 0 && body.message.length <= 400) {
       text = body.message;
     }
+    // A recipe-consent challenge names the current reset boundary (Contract 3.6): exact
+    // mode spells it as a canonical B string; legacy keeps the JSON integer.
+    var resetBoundary = null;
+    if (hasOwn(body, "reset_boundary")) {
+      if (response.exact === true) {
+        if (Identity.isCanonical(body.reset_boundary, "B")) {
+          resetBoundary = body.reset_boundary;
+        }
+      } else if (isCount(body.reset_boundary) && body.reset_boundary >= 0) {
+        resetBoundary = body.reset_boundary;
+      }
+    }
     return {
       code: body.detail,
       message: text || messageForCode(body.detail) || null,
       retryable: body.retryable === true,
       correlationId: body.correlation_id,
       retryAfterMs: retryDelay(response, body),
+      resetBoundary: resetBoundary,
     };
   }
 
@@ -3091,7 +3105,7 @@
   // `1` for a missing or invalid top-level `version`. `originalVersion` is that same version
   // only when the API really supplied a positive safe integer, and `null` otherwise: the B2
   // gate (KH-F01-B2-3-R2) reads it instead, so the fallback can never authorize a hint.
-  function normalizeMeasuresBlock(value, ingredients, steps, favoriteVersion, originalVersion) {
+  function normalizeMeasuresBlock(value, ingredients, steps, favoriteVersion, originalVersion, readerBinding) {
     if (!isObject(value) || !isObject(value.target)) {
       return null;
     }
@@ -3146,18 +3160,34 @@
     var versioned = value.schema_version === 2;
     // The steps and the B2 extension are drawn only for the version on the card: an answer
     // that names another one may have been written for text the page no longer shows.
-    var sameVersion =
-      Number.isSafeInteger(value.favorite_version) && value.favorite_version === favoriteVersion;
-    // KH-F01-B2-3-R2: the mass section is gated on the version the API actually supplied.
-    // `sameVersion` above is enough for the released step hints, but its `favoriteVersion`
-    // has already been defaulted to 1 when the detail carried none. A section naming that
-    // fallback must not draw a B2 number: with no trustworthy original version there is
-    // nothing to prove the hint was built for this very card.
-    var b2SameVersion =
-      Number.isSafeInteger(originalVersion) &&
-      originalVersion >= 1 &&
-      Number.isSafeInteger(value.favorite_version) &&
-      value.favorite_version === originalVersion;
+    // The Reader's wrapper binds its block by `recipe_identity` instead of a favorite
+    // version (Architecture 7.9); the binding was already verified by the caller, so both
+    // version gates rest on that verified identity.
+    var sameVersion;
+    var b2SameVersion;
+    if (readerBinding) {
+      var identity = value.recipe_identity;
+      sameVersion =
+        isObject(identity) &&
+        typeof identity.conversation_id === "string" &&
+        identity.conversation_id.toLowerCase() === readerBinding.conversation_id &&
+        identity.position === readerBinding.position &&
+        String(identity.message_id) === String(readerBinding.message_id);
+      b2SameVersion = versioned && sameVersion;
+    } else {
+      sameVersion =
+        Number.isSafeInteger(value.favorite_version) && value.favorite_version === favoriteVersion;
+      // KH-F01-B2-3-R2: the mass section is gated on the version the API actually supplied.
+      // `sameVersion` above is enough for the released step hints, but its `favoriteVersion`
+      // has already been defaulted to 1 when the detail carried none. A section naming that
+      // fallback must not draw a B2 number: with no trustworthy original version there is
+      // nothing to prove the hint was built for this very card.
+      b2SameVersion =
+        Number.isSafeInteger(originalVersion) &&
+        originalVersion >= 1 &&
+        Number.isSafeInteger(value.favorite_version) &&
+        value.favorite_version === originalVersion;
+    }
     var annotations = [];
     var stepsGlassRequired = false;
     var analysisStatus = null;
@@ -3822,7 +3852,12 @@
     if (error === null) {
       return { type: "uncertain", reason: "proxy" };
     }
-    var common = { code: error.code, text: error.message || TEXT.unexpected, correlationId: error.correlationId };
+    var common = {
+      code: error.code,
+      text: error.message || TEXT.unexpected,
+      correlationId: error.correlationId,
+      resetBoundary: error.resetBoundary === undefined ? null : error.resetBoundary,
+    };
     if (status === 409) {
       if (error.code === "conversation_busy" || error.code === "turn_in_progress") {
         return Object.assign({ type: "busy", retryAfterMs: error.retryAfterMs }, common);
@@ -4041,6 +4076,13 @@
     // page offers no per-recipe Save control, even for an answer that still has stored
     // recipes from before it was switched off.
     var structuredRecipes = deps.structuredRecipes === true;
+    // PP-01-A2-3 WP-3: the Recipe Reader switch (the shell's data-recipe-reader). Without
+    // it the Adaptive Workspace is inert; ordinary chat, Favorites and Shopping are
+    // unchanged.
+    var readerEnabled = deps.readerEnabled === true;
+    var readerSuppressProfileFetch = false;
+    var readerEntryReady = false;
+    var removeTargetSeq = 0;
     var store = createPendingStore(deps.storage || null, nowFn);
 
     // --- PP-01-A2-3 WP-2: exact identity transport, continuity gate and v2 recovery -------
@@ -4935,6 +4977,10 @@
         // Counts the detail reads of the open card: only the newest answer may change what
         // is drawn, so a slow answer can never overwrite a newer choice or a newer save.
         detailReadSeq: 0,
+        // WP-3 safe removal: a confirmation invalidated by a changed/unverifiable saved
+        // copy is replaced by this notice; nothing is deleted without fresh confirmation.
+        removeNotice: null,
+        removeReviewRequired: Object.create(null),
       };
     }
 
@@ -5063,6 +5109,8 @@
         creating: false,
         composerError: null,
         banner: null,
+        // PP-01-A2-3 WP-3: the Reader workspace state (inert when the switch is off).
+        reader: freshReaderState(),
       };
     }
 
@@ -5799,6 +5847,8 @@
       titleMutationCount = 0;
       goneMarks = {}; // (AD-C1 markers belong to the page of one account)
       detachedBoundTurns = {};
+      readerEntryReady = false;
+      readerSuppressProfileFetch = false;
     }
 
     // --- the stored record of unresolved turns -----------------------------------------------
@@ -5926,6 +5976,9 @@
     // said as expired; a page restored from the back/forward cache that the server no longer
     // knows is a plain sign-in (nothing of a live session was ended in front of the person).
     function handleAuthLost(notice) {
+      if (readerAvailable()) {
+        readerClearPointerFor(readerCurrentMarker());
+      }
       var affected = gate.noteAuthLost();
       if (affected && storage) {
         var cleaned = Storage.cleanupPrior(storage, affected);
@@ -6033,6 +6086,9 @@
         track(loadLatest(open.id)); // (opened, or being opened, while it was held back)
       } else if (open) {
         maybeWatch(open.id);
+      }
+      if (readerAvailable() && state.reader.open) {
+        track(readerOnResume());
       }
       emit();
     }
@@ -6275,6 +6331,9 @@
         var cleaned;
         if (settled.cleanup.scope === "prior") {
           cleaned = Storage.cleanupPrior(storage, settled.cleanup.generation);
+          if (readerAvailable()) {
+            readerClearPointerFor(settled.cleanup.generation);
+          }
         } else if (settled.cleanup.scope === "cold") {
           // Cold-F5 cleanup: exactly definitively foreign known v2 namespaces and the known
           // hh.pending.v1 key (no payload read/restore/rebind); matching v2 namespaces,
@@ -6397,6 +6456,9 @@
                 continuity.storageUnavailable = true;
               }
             }
+            if (priorMarker && readerAvailable()) {
+              readerClearPointerFor(priorMarker);
+            }
             gate.noteLogout();
             continuityToken = null;
             continuity.marker = null;
@@ -6510,6 +6572,7 @@
     async function start() {
       epoch++; // whatever an earlier start left in flight is not wanted any more
       generation++;
+      readerEntryReady = false;
       bootstrapBlocked = false;
       verificationInFlightSeq = null;
       continuity.capabilityProbed = false;
@@ -6611,12 +6674,1746 @@
       } else {
         emit();
       }
+      if (mine !== epoch) {
+        return;
+      }
+      readerEntryReady = true;
+      readerTryRestorePointer();
       // Records that were too old to keep were removed: say so, once, rather than let a message go
       // without a word (the history shows whether it arrived).
       if (mine === epoch && expiredRecords > 0 && state.banner === null) {
         state.banner = { kind: "info", text: TEXT.expiredRecords, correlationId: null };
         emit();
       }
+    }
+
+    // --- PP-01-A2-3 WP-3: the Adaptive Workspace Reader ------------------------------------
+    //
+    // The Reader is a mode of the one workspace: recipe-first, with the conversation still
+    // the same controller and composer. It never writes on open, close, render, restore or
+    // Back/Forward (only GET Recipe Read); freshness is fenced by account epoch, page
+    // generation, Reader lifetime, exact tuple, request sequence, profile revision,
+    // effective targets and the confirmed source-glass echo. The pure navigation, pointer,
+    // consent, source-glass and fence rules live in reader.js.
+
+    function readerAvailable() {
+      return readerEnabled && Reader !== undefined && Reader !== null && typeof Reader.createState === "function";
+    }
+
+    function freshReaderState() {
+      if (readerAvailable()) {
+        return Reader.createState();
+      }
+      return {
+        open: false,
+        active: null,
+        status: "idle",
+        error: null,
+        canonical: null,
+        measures: null,
+        measuresStatus: null,
+        annotationsStatus: "none",
+        annotationsPending: false,
+        annotationsError: null,
+        annotationsFenced: false,
+        deactivated: false,
+        nav: [],
+        navIndex: -1,
+        intent: null,
+        engaged: false,
+        boundary: null,
+        sourceGlass: null,
+        sourceGlassUnknown: false,
+        sourceGlassPending: null,
+        sourceGlassError: null,
+        sourceGlassOtherOpen: false,
+        sourceGlassDraft: "",
+        consent: null,
+        readerLifetime: 0,
+        requestSeq: 0,
+        chatVisible: false,
+        glassByTuple: {},
+        restoreAttempted: false,
+      };
+    }
+
+    function readerText() {
+      return readerAvailable() ? Reader.TEXT : TEXT;
+    }
+
+    function emptyComposerContext() {
+      return {
+        present: false,
+        engaged: false,
+        label: "",
+        actionLabel: "",
+        action: null,
+        boundary: null,
+        recipeTitle: "",
+      };
+    }
+
+    function readerDisabledView() {
+      return {
+        enabled: false,
+        available: false,
+        open: false,
+        visible: false,
+        active: false,
+        deactivated: false,
+        status: "idle",
+        error: null,
+        title: "",
+        canonical: null,
+        measures: null,
+        measuresStatus: null,
+        annotationsStatus: "none",
+        annotationsPending: false,
+        annotationsError: null,
+        sourceGlass: null,
+        sourceGlassUnknown: false,
+        sourceGlassPending: null,
+        sourceGlassError: null,
+        sourceGlassOtherOpen: false,
+        sourceGlassDraft: "",
+        nav: { index: -1, count: 0, max: 20, canBack: false, canForward: false, entries: [] },
+        intent: { present: false, engaged: false, title: "", label: "", actionLabel: "", action: null, boundary: null, disabled: false },
+        chatVisible: false,
+        tuple: null,
+        savedFavorite: null,
+        notice: null,
+        removeNotice: null,
+        consent: null,
+      };
+    }
+
+    function readerTargetsSnapshot() {
+      var measures = state.profile.measures;
+      if (!isObject(measures)) {
+        return null;
+      }
+      var glass = measures.glass_ml;
+      var teaspoon = measures.teaspoon_ml;
+      var tablespoon = measures.tablespoon_ml;
+      if (!isObject(glass) || !isObject(teaspoon) || !isObject(tablespoon)) {
+        return null;
+      }
+      if (!isCount(glass.effective) || !isCount(teaspoon.effective) || !isCount(tablespoon.effective)) {
+        return null;
+      }
+      return {
+        glass_ml: glass.effective,
+        teaspoon_ml: teaspoon.effective,
+        tablespoon_ml: tablespoon.effective,
+      };
+    }
+
+    function readerSavedFavoriteView(tuple) {
+      if (tuple === null) {
+        return null;
+      }
+      var items = state.favorites.items;
+      var found = null;
+      for (var i = 0; i < items.length; i++) {
+        var candidate = items[i];
+        if (
+          candidate.kind === "structured" &&
+          candidate.recipeIndex === tuple.position &&
+          String(candidate.messageId) === String(tuple.messageId)
+        ) {
+          found = candidate;
+          break;
+        }
+      }
+      var key = String(tuple.messageId) + ":" + tuple.position;
+      var saving = state.favorites.saving[key] || null;
+      var removing = state.favorites.removing;
+      var reviewRequired = found !== null && state.favorites.removeReviewRequired[found.id] === true;
+      var removingView = null;
+      if (!reviewRequired && removing !== null && found !== null && removing.favoriteId === found.id) {
+        removingView = { phase: removing.phase, error: removing.error };
+      }
+      return {
+        id: found === null ? null : found.id,
+        title: found === null ? "" : found.title,
+        version: found === null ? null : found.version,
+        state: found !== null ? (saving ? "saving" : "saved") : saving ? saving.phase : "none",
+        error: saving && saving.error ? saving.error : null,
+        removing: removingView,
+        reviewRequired: reviewRequired,
+        removeNotice: reviewRequired
+          ? { kind: "error", text: readerText().removeStale }
+          : state.favorites.removeNotice || null,
+      };
+    }
+
+    // A consent prompt belongs only to the live composer of its captured question and
+    // recipe: its conversation is open, that captured recipe is still the active Reader
+    // recipe, and no other turn is live in the composer. A refusal that arrives after the
+    // person closed the Reader, moved to another conversation or recipe, or started other
+    // work stays associated with its captured source but does not take over the composer.
+    function readerActiveConsent() {
+      var consent = state.reader && state.reader.consent;
+      if (!consent || !isObject(consent.tuple)) {
+        return null;
+      }
+      if (state.screen !== "app" || state.gate || state.section !== "chats") {
+        return null;
+      }
+      if (state.currentId === null || consent.tuple.conversationId !== state.currentId) {
+        return null;
+      }
+      if (state.pending[state.currentId]) {
+        return null;
+      }
+      var r = state.reader;
+      if (!r.open || !r.active || r.deactivated) {
+        return null;
+      }
+      if (!Reader.sameTuple(r.active, consent.tuple)) {
+        return null;
+      }
+      return consent;
+    }
+
+    function readerConsentView() {
+      var consent = readerActiveConsent();
+      if (!consent) {
+        return null;
+      }
+      var t = readerText();
+      var text = consent.stale ? t.consentStale : t.consentRequired;
+      return {
+        text: text,
+        question: typeof consent.text === "string" ? consent.text : "",
+        recipeTitle: consent.tuple && consent.tuple.title ? consent.tuple.title : "",
+        stale: consent.stale === true,
+        error: consent.error || null,
+      };
+    }
+
+    function composerContextView() {
+      if (!readerAvailable() || !readerEnabled) {
+        return emptyComposerContext();
+      }
+      var r = state.reader;
+      var t = readerText();
+      var intent = r.intent;
+      var matches = intent !== null && state.currentId !== null && intent.conversationId === state.currentId;
+      if (r.open && r.active && r.boundary === "unrepresentable") {
+        return {
+          present: true,
+          engaged: false,
+          label: t.composerUnrepresentable,
+          actionLabel: "",
+          action: null,
+          boundary: "unrepresentable",
+          recipeTitle: r.active.title || "",
+        };
+      }
+      if (r.deactivated) {
+        return {
+          present: r.open && r.active !== null,
+          engaged: false,
+          label: t.composerDisabled,
+          actionLabel: "",
+          action: null,
+          boundary: null,
+          recipeTitle: r.active && r.active.title ? r.active.title : "",
+        };
+      }
+      if (!matches || (!r.engaged && !intent.title)) {
+        return emptyComposerContext();
+      }
+      return {
+        present: true,
+        engaged: r.engaged === true,
+        label: fill(t.composerEngaged, { title: intent.title || t.paneTitle }),
+        actionLabel: r.engaged ? t.composerDisengage : t.composerReengage,
+        action: r.engaged ? "disengage" : "reengage",
+        boundary: null,
+        recipeTitle: intent.title || "",
+      };
+    }
+
+    function readerView() {
+      if (!readerAvailable()) {
+        return readerDisabledView();
+      }
+      var r = state.reader;
+      var t = readerText();
+      var active = r.open ? r.active : null;
+      var visible = r.open && active !== null && state.section === "chats" && state.currentId !== null && state.screen === "app";
+      var intentMatches = r.intent !== null && state.currentId !== null && r.intent.conversationId === state.currentId;
+      var title = "";
+      if (active !== null) {
+        title = r.canonical && r.canonical.title ? r.canonical.title : active.title || t.paneTitle;
+      }
+      var notice = null;
+      if (r.status === "ready") {
+        if (r.annotationsStatus === "composition_failed") {
+          notice = { kind: "info", text: t.compositionFailed };
+        } else if (r.annotationsStatus === "reader_disabled") {
+          notice = { kind: "info", text: t.readerDisabled };
+        } else if (r.annotationsStatus === "stale") {
+          notice = { kind: "info", text: t.annotationsStale };
+        } else if (r.annotationsStatus === "invalid") {
+          notice = { kind: "info", text: t.annotationsInvalid };
+        } else if (r.annotationsStatus === "fenced") {
+          notice = { kind: "info", text: t.annotationsFenced };
+        } else if (r.annotationsError) {
+          notice = { kind: "error", text: r.annotationsError.text || t.measuresRetryFailed };
+        }
+      }
+      return {
+        enabled: true,
+        available: true,
+        open: r.open,
+        visible: visible,
+        active: active !== null,
+        deactivated: r.deactivated === true,
+        status: r.status,
+        error: r.error,
+        title: title,
+        canonical: r.canonical,
+        measures: r.measures,
+        measuresStatus: r.measuresStatus,
+        annotationsStatus: r.annotationsStatus,
+        annotationsPending: r.annotationsPending,
+        annotationsError: r.annotationsError,
+        sourceGlass: r.sourceGlass,
+        sourceGlassUnknown: r.sourceGlassUnknown === true,
+        sourceGlassPending: r.sourceGlassPending,
+        sourceGlassError: r.sourceGlassError,
+        sourceGlassOtherOpen: r.sourceGlassOtherOpen === true,
+        sourceGlassDraft: r.sourceGlassDraft,
+        nav: Reader.navView(r),
+        intent: {
+          present: r.intent !== null && intentMatches,
+          engaged: r.engaged === true && intentMatches,
+          title: r.intent ? r.intent.title : "",
+          label: r.intent && intentMatches ? fill(t.composerEngaged, { title: r.intent.title || t.paneTitle }) : "",
+          actionLabel: r.engaged ? t.composerDisengage : t.composerReengage,
+          action: r.engaged ? "disengage" : "reengage",
+          boundary: r.boundary,
+          disabled: r.deactivated === true,
+        },
+        chatVisible: r.chatVisible === true,
+        tuple: active === null ? null : Reader.copyTuple(active),
+        savedFavorite: readerSavedFavoriteView(active),
+        notice: notice,
+        removeNotice: state.favorites.removeNotice || null,
+        consent: readerConsentView(),
+      };
+    }
+
+    function readerComposerContextForView() {
+      return composerContextView();
+    }
+
+    function readerComposerConsentForView() {
+      return readerConsentView();
+    }
+
+    function readerClearPointerFor(marker) {
+      if (!readerAvailable() || !storage || typeof marker !== "string" || marker === "") {
+        return false;
+      }
+      return Reader.clearPointer(storage, marker);
+    }
+
+    function readerCurrentMarker() {
+      return continuity.marker || gate.state().generation || pendingLogoutMarker || null;
+    }
+
+    function readerWritePointerIfPossible(tuple) {
+      if (!readerAvailable() || !exactMode() || !gate.isOpen() || !storageUsable()) {
+        return false;
+      }
+      if (typeof principal !== "string" || principal === "" || !continuity.marker) {
+        return false;
+      }
+      if (typeof tuple.messageId !== "string" || !Identity.isCanonical(tuple.messageId, "M")) {
+        return false;
+      }
+      var pointer = Reader.pointerFrom(tuple, principal, ASSET_GENERATION, Math.floor(nowFn()));
+      return Reader.writePointer(storage, continuity.marker, pointer);
+    }
+
+    function readerReadPath(tuple) {
+      return (
+        "/api/conversations/" +
+        tuple.conversationId +
+        "/messages/" +
+        tuple.messageId +
+        "/recipes/" +
+        tuple.position
+      );
+    }
+
+    function decodeLegacyReaderRecipe(body, tuple) {
+      if (!isObject(body)) {
+        return null;
+      }
+      if (String(body.message_id) !== String(tuple.messageId) || body.position !== tuple.position) {
+        return null;
+      }
+      if (typeof body.title !== "string" || body.title === "") {
+        return null;
+      }
+      var servings = body.servings === null || body.servings === undefined ? "" : body.servings;
+      if (typeof servings !== "string") {
+        return null;
+      }
+      if (!Array.isArray(body.ingredients) || body.ingredients.length < 1 || body.ingredients.length > MAX_EDIT_INGREDIENTS) {
+        return null;
+      }
+      var ingredients = [];
+      for (var i = 0; i < body.ingredients.length; i++) {
+        var ingredient = body.ingredients[i];
+        if (!isObject(ingredient) || !validItemText(ingredient.name) || !validItemText(ingredient.amount)) {
+          return null;
+        }
+        ingredients.push({ name: ingredient.name, amount: ingredient.amount });
+      }
+      if (!Array.isArray(body.steps)) {
+        return null;
+      }
+      var steps = [];
+      for (var j = 0; j < body.steps.length; j++) {
+        if (typeof body.steps[j] !== "string") {
+          return null;
+        }
+        steps.push(body.steps[j]);
+      }
+      var status = body.measures_status;
+      if (status !== "available" && status !== "composition_failed" && status !== "reader_disabled") {
+        return null;
+      }
+      var measures = body.measures === undefined ? null : body.measures;
+      if (status === "available" && !isObject(measures)) {
+        return null;
+      }
+      if (status !== "available" && measures !== null) {
+        return null;
+      }
+      return {
+        title: body.title,
+        servings: servings,
+        ingredients: ingredients,
+        steps: steps,
+        measures: measures,
+        measuresStatus: status,
+      };
+    }
+
+    // The canonical six fields of a Recipe Read answer, validated without reading the
+    // annotation block: a valid canonical recipe survives a malformed annotation block
+    // (Architecture 7.9; Scope AC-23). The closed exact top-level shape still has to be
+    // intact. Only an advertised available block can fail annotation validation; the
+    // decoder above handles composition_failed and reader_disabled with null measures.
+    function readerCanonicalFields(body, tuple, exact) {
+      if (!isObject(body)) {
+        return null;
+      }
+      var keys = Object.keys(body);
+      var allowed = {
+        message_id: true,
+        position: true,
+        title: true,
+        servings: true,
+        ingredients: true,
+        steps: true,
+        measures: true,
+        measures_status: true,
+      };
+      for (var k = 0; k < keys.length; k++) {
+        if (allowed[keys[k]] !== true) {
+          return null;
+        }
+      }
+      if (
+        !hasOwn(body, "message_id") ||
+        !hasOwn(body, "position") ||
+        !hasOwn(body, "title") ||
+        !hasOwn(body, "ingredients") ||
+        !hasOwn(body, "steps") ||
+        !hasOwn(body, "measures") ||
+        !hasOwn(body, "measures_status") ||
+        body.measures_status !== "available"
+      ) {
+        return null;
+      }
+      if (exact) {
+        if (!Identity.isCanonical(body.message_id, "R") || body.message_id !== tuple.messageId) {
+          return null;
+        }
+      } else if (String(body.message_id) !== String(tuple.messageId)) {
+        return null;
+      }
+      if (typeof body.position !== "number" || !Number.isInteger(body.position) || body.position !== tuple.position) {
+        return null;
+      }
+      if (typeof body.title !== "string" || body.title === "") {
+        return null;
+      }
+      if (body.servings !== null && body.servings !== undefined && typeof body.servings !== "string") {
+        return null;
+      }
+      if (!Array.isArray(body.ingredients) || body.ingredients.length < 1) {
+        return null;
+      }
+      if (!exact && body.ingredients.length > MAX_EDIT_INGREDIENTS) {
+        return null;
+      }
+      var ingredients = [];
+      for (var i = 0; i < body.ingredients.length; i++) {
+        var ingredient = body.ingredients[i];
+        if (!isObject(ingredient)) {
+          return null;
+        }
+        if (exact) {
+          var ingredientKeys = Object.keys(ingredient);
+          if (ingredientKeys.length !== 2 || !hasOwn(ingredient, "name") || !hasOwn(ingredient, "amount")) {
+            return null;
+          }
+          if (
+            typeof ingredient.name !== "string" ||
+            ingredient.name === "" ||
+            typeof ingredient.amount !== "string" ||
+            ingredient.amount === ""
+          ) {
+            return null;
+          }
+        } else if (!validItemText(ingredient.name) || !validItemText(ingredient.amount)) {
+          return null;
+        }
+        ingredients.push({ name: ingredient.name, amount: ingredient.amount });
+      }
+      if (!Array.isArray(body.steps)) {
+        return null;
+      }
+      var steps = [];
+      for (var j = 0; j < body.steps.length; j++) {
+        if (typeof body.steps[j] !== "string") {
+          return null;
+        }
+        steps.push(body.steps[j]);
+      }
+      return {
+        title: body.title,
+        servings: typeof body.servings === "string" ? body.servings : "",
+        ingredients: ingredients,
+        steps: steps,
+        measures: null,
+        measuresStatus: null,
+        annotationInvalid: true,
+      };
+    }
+
+    function decodeExactReaderCanonical(body, tuple) {
+      return readerCanonicalFields(body, tuple, true);
+    }
+
+    function decodeLegacyReaderCanonical(body, tuple) {
+      return readerCanonicalFields(body, tuple, false);
+    }
+
+    function readerDeactivate() {
+      var r = state.reader;
+      r.deactivated = true;
+      if (Reader !== undefined && Reader !== null && typeof Reader.clearIntent === "function") {
+        Reader.clearIntent(r);
+      } else {
+        r.intent = null;
+        r.engaged = false;
+      }
+      r.consent = null;
+      r.glassByTuple = {};
+      r.sourceGlass = null;
+      r.sourceGlassUnknown = false;
+      r.sourceGlassPending = null;
+      r.sourceGlassError = null;
+      r.sourceGlassOtherOpen = false;
+      r.sourceGlassDraft = "";
+      r.measures = null;
+      r.measuresStatus = "reader_disabled";
+      r.annotationsStatus = "reader_disabled";
+      r.annotationsPending = false;
+      r.annotationsError = null;
+      emit();
+    }
+
+    function readerFailure(tuple, mode, glass, text, correlationId, gone) {
+      var r = state.reader;
+      var t = readerText();
+      if (gone) {
+        // An authoritative missing-recipe outcome is the same in every read path: the
+        // open, a refresh and a resume all report it as gone, discard canonical and
+        // annotations, clear the pointer and stop offering contextual intent for it.
+        r.status = "gone";
+        r.error = { text: text || t.gone, correlationId: correlationId || null };
+        r.canonical = null;
+        r.measures = null;
+        r.measuresStatus = null;
+        r.annotationsStatus = "none";
+        r.annotationsPending = false;
+        r.annotationsError = null;
+        r.sourceGlass = null;
+        r.sourceGlassUnknown = false;
+        r.sourceGlassPending = null;
+        r.sourceGlassError = null;
+        r.sourceGlassOtherOpen = false;
+        r.sourceGlassDraft = "";
+        if (tuple && typeof Reader.tupleKey === "function") {
+          delete r.glassByTuple[Reader.tupleKey(tuple)];
+        }
+        if (Reader !== undefined && Reader !== null && typeof Reader.clearIntent === "function") {
+          Reader.clearIntent(r);
+        } else {
+          r.intent = null;
+          r.engaged = false;
+          r.boundary = null;
+        }
+        r.consent = null;
+        readerClearPointerFor(readerCurrentMarker());
+      } else if (mode === "open") {
+        r.status = "error";
+        r.error = { text: text || t.failed, correlationId: correlationId || null };
+        r.canonical = null;
+        r.measures = null;
+        r.measuresStatus = null;
+        r.annotationsStatus = "none";
+        r.annotationsPending = false;
+        r.annotationsError = null;
+        r.sourceGlassPending = null;
+        r.sourceGlassError = null;
+      } else if (mode === "glass") {
+        r.sourceGlassPending = null;
+        r.sourceGlassError = {
+          value: glass,
+          text: text || t.sourceGlassFailed,
+          correlationId: correlationId || null,
+        };
+        r.annotationsPending = false;
+        r.annotationsError = null;
+        if (r.annotationsFenced) {
+          r.annotationsStatus = "fenced";
+        }
+      } else {
+        r.annotationsPending = false;
+        r.annotationsStatus = r.annotationsFenced ? "fenced" : "stale";
+        r.annotationsError = r.annotationsFenced
+          ? null
+          : { text: text || t.measuresRetryFailed, correlationId: correlationId || null };
+      }
+      emit();
+      return { ok: false, reason: gone ? "gone" : "failed" };
+    }
+
+    async function readerFetch(tuple, glass, mode) {
+      var mine = epoch;
+      var r = state.reader;
+      var seq = ++r.requestSeq;
+      var exact = exactMode();
+      var gateOpen = exact ? gate.isOpen() : true;
+      var fence = Reader.captureFence(r, {
+        seq: seq,
+        epoch: epoch,
+        generation: generation,
+        profileRevision: profileRevision,
+        glass: glass,
+        targets: readerTargetsSnapshot(),
+        gateOpen: gateOpen,
+      });
+      if (mode === "open") {
+        r.status = "loading";
+        r.error = null;
+        r.annotationsPending = true;
+        r.annotationsError = null;
+      } else if (mode === "glass") {
+        r.sourceGlassPending = glass;
+        r.sourceGlassError = null;
+      } else {
+        r.annotationsPending = true;
+      }
+      emit();
+      var query = "?measures=1" + (glass === null || glass === undefined ? "" : "&source_glass_ml=" + glass);
+      var response = await http("GET", readerReadPath(tuple) + query, { timeoutMs: READ_TIMEOUT_MS });
+      if (mine !== epoch) {
+        return { ok: false, reason: "stale" };
+      }
+      if (isStaleOutcome(response)) {
+        return { ok: false, reason: "stale" };
+      }
+      if (r.requestSeq !== seq || r.active === null || !r.open || !Reader.sameTuple(r.active, tuple)) {
+        return { ok: false, reason: "stale" };
+      }
+      if (generation !== fence.generation) {
+        return { ok: false, reason: "stale" };
+      }
+      var t = readerText();
+      var auth = authLossOutcome(response);
+      if (auth === "definitive") {
+        handleAuthLost();
+        return { ok: false, reason: "auth" };
+      }
+      if (auth === "verify") {
+        recheck(undefined, true);
+        return readerFailure(tuple, mode, glass, TEXT.unavailable, null, false);
+      }
+      if (!response || response.kind === "network") {
+        return readerFailure(tuple, mode, glass, unavailableText(response || { kind: "network" }, null), null, false);
+      }
+      if (response.kind === "blocked") {
+        return readerFailure(tuple, mode, glass, TEXT.unavailable, null, false);
+      }
+      var error = readApiError(response);
+      if (response.status === 404 && error) {
+        if (error.code === "recipe_not_found" || error.code === "message_not_found" || error.code === "conversation_not_found") {
+          return readerFailure(tuple, mode, glass, t.gone, error.correlationId || null, true);
+        }
+      }
+      if (response.unconfirmed === true || response.status !== 200 || !response.jsonOk || !isObject(response.json)) {
+        var failedText = response.unconfirmed === true ? t.unexpected : (error && error.message) || t.unexpected;
+        return readerFailure(tuple, mode, glass, failedText, error ? error.correlationId : null, false);
+      }
+      var decoded = exact
+        ? Identity.decodeRecipeRead(response.json, tuple.conversationId, tuple.messageId, tuple.position, true)
+        : decodeLegacyReaderRecipe(response.json, tuple);
+      if (decoded === null) {
+        // A valid canonical recipe with a malformed annotation block keeps its canonical
+        // content; only the annotations are discarded as invalid (Architecture 7.9).
+        decoded = exact
+          ? decodeExactReaderCanonical(response.json, tuple)
+          : decodeLegacyReaderCanonical(response.json, tuple);
+      }
+      if (decoded === null) {
+        return readerFailure(tuple, mode, glass, t.unexpected, null, false);
+      }
+      if (
+        !Reader.canonicalFenceValid(r, fence, {
+          epoch: epoch,
+          generation: generation,
+          seq: r.requestSeq,
+        })
+      ) {
+        return { ok: false, reason: "stale" };
+      }
+      r.status = "ready";
+      r.error = null;
+      r.canonical = {
+        title: decoded.title,
+        servings: decoded.servings,
+        ingredients: decoded.ingredients.map(function (entry) {
+          return { name: entry.name, amount: entry.amount };
+        }),
+        steps: decoded.steps.slice(),
+      };
+      r.active = Reader.tupleOf(r.active.conversationId, r.active.messageId, r.active.position, decoded.title);
+      if (r.intent !== null && Reader.sameTuple(r.intent, r.active)) {
+        r.intent = Reader.copyTuple(r.active);
+      }
+      Reader.renameNavigation(r, r.active, decoded.title);
+      if (decoded.annotationInvalid === true) {
+        r.measures = null;
+        r.measuresStatus = null;
+        r.annotationsStatus = "invalid";
+        r.annotationsPending = false;
+        r.annotationsError = mode === "glass" ? null : { text: t.annotationsInvalid, correlationId: null };
+        if (mode === "glass") {
+          r.sourceGlassPending = null;
+          r.sourceGlassError = { value: glass, text: t.sourceGlassFailed, correlationId: null };
+        }
+        emit();
+        return { ok: true, annotations: "invalid" };
+      }
+      var status = decoded.measuresStatus;
+      if (status === "reader_disabled") {
+        readerDeactivate();
+        return { ok: true, measuresStatus: status };
+      }
+      var recoveredFromDisabled = r.deactivated === true;
+      r.deactivated = false;
+      if (mode === "open" && recoveredFromDisabled && r.intent === null && r.boundary === null) {
+        var reselected = Reader.selectIntent(r, r.active, Identity);
+        if (!reselected.ok) {
+          r.boundary = reselected.reason === "unrepresentable" ? "unrepresentable" : null;
+        }
+      }
+      r.measuresStatus = status;
+      if (status === "composition_failed") {
+        r.measures = null;
+        r.annotationsStatus = "composition_failed";
+        r.annotationsPending = false;
+        r.annotationsError = null;
+        if (mode === "glass") {
+          r.sourceGlassPending = null;
+          r.sourceGlassError = null;
+          if (glass !== null && glass !== undefined) {
+            r.glassByTuple[Reader.tupleKey(r.active)] = glass;
+            r.sourceGlass = glass;
+          }
+        }
+        emit();
+        return { ok: true, measuresStatus: status };
+      }
+      // status === "available"
+      var binding = {
+        conversation_id: tuple.conversationId,
+        message_id: String(tuple.messageId),
+        position: tuple.position,
+      };
+      var identity = isObject(decoded.measures) && isObject(decoded.measures.recipe_identity)
+        ? decoded.measures.recipe_identity
+        : null;
+      var bindingOk =
+        identity !== null &&
+        String(identity.conversation_id).toLowerCase() === tuple.conversationId &&
+        identity.position === tuple.position &&
+        String(identity.message_id) === String(tuple.messageId);
+      var block = bindingOk
+        ? normalizeMeasuresBlock(decoded.measures, r.canonical.ingredients, r.canonical.steps, null, null, binding)
+        : null;
+      var requestedGlass = glass === null || glass === undefined ? null : glass;
+      var confirmedTargets = readerTargetsSnapshot();
+      var echoOk =
+        block !== null &&
+        block.sourceGlassMl === requestedGlass &&
+        fence.targets !== null &&
+        confirmedTargets !== null &&
+        Reader.sameTargets(block.target, fence.targets) &&
+        Reader.sameTargets(block.target, confirmedTargets);
+      var annotationFenceOk =
+        block !== null &&
+        echoOk &&
+        Reader.annotationFenceValid(r, fence, {
+          epoch: epoch,
+          generation: generation,
+          seq: r.requestSeq,
+          profileRevision: profileRevision,
+          targets: confirmedTargets,
+          exact: exactMode(),
+          gateOpen: exactMode() ? gate.isOpen() : true,
+          glass: requestedGlass,
+        });
+      if (block === null || !bindingOk) {
+        r.measures = null;
+        r.annotationsStatus = "invalid";
+        r.annotationsPending = false;
+        r.annotationsError = mode === "glass" ? null : { text: t.annotationsInvalid, correlationId: null };
+        if (mode === "glass") {
+          r.sourceGlassPending = null;
+          r.sourceGlassError = { value: glass, text: t.sourceGlassFailed, correlationId: null };
+        }
+        emit();
+        return { ok: true, annotations: "invalid" };
+      }
+      if (r.annotationsFenced) {
+        // Every annotation publication path (open, refresh, resume, source glass) waits
+        // for an authoritative profile read after an ambiguous profile save.
+        r.measures = null;
+        r.annotationsStatus = "fenced";
+        r.annotationsPending = false;
+        r.annotationsError = null;
+        if (mode === "glass") {
+          r.sourceGlassPending = null;
+          r.sourceGlassError = { value: glass, text: t.sourceGlassFailed, correlationId: null };
+        }
+        emit();
+        return { ok: true, annotations: "fenced" };
+      }
+      if (!annotationFenceOk) {
+        r.measures = null;
+        r.annotationsStatus = "stale";
+        r.annotationsPending = false;
+        r.annotationsError = mode === "glass" ? null : { text: t.annotationsStale, correlationId: null };
+        if (mode === "glass") {
+          r.sourceGlassPending = null;
+          r.sourceGlassError = { value: glass, text: t.sourceGlassFailed, correlationId: null };
+        }
+        emit();
+        return { ok: true, annotations: "stale" };
+      }
+      r.measures = block;
+      r.annotationsStatus = "available";
+      r.annotationsPending = false;
+      r.annotationsError = null;
+      if (mode === "glass") {
+        r.sourceGlassPending = null;
+        r.sourceGlassError = null;
+        if (glass === null || glass === undefined) {
+          delete r.glassByTuple[Reader.tupleKey(r.active)];
+          r.sourceGlass = null;
+        } else {
+          r.glassByTuple[Reader.tupleKey(r.active)] = glass;
+          r.sourceGlass = glass;
+        }
+      } else if (glass !== null && glass !== undefined) {
+        r.glassByTuple[Reader.tupleKey(r.active)] = glass;
+        r.sourceGlass = glass;
+      }
+      emit();
+      return { ok: true, measuresStatus: "available" };
+    }
+
+    function readerOpen(tuple, options) {
+      options = options || {};
+      if (!readerAvailable() || !readerEnabled) {
+        return Promise.resolve({ ok: false, reason: "disabled" });
+      }
+      if (state.screen !== "app" || state.gate) {
+        return Promise.resolve({ ok: false, reason: "not_ready" });
+      }
+      if (!Reader.validTuple(tuple, Identity)) {
+        return Promise.resolve({ ok: false, reason: "invalid" });
+      }
+      if (state.currentId === null || tuple.conversationId !== state.currentId) {
+        return Promise.resolve({ ok: false, reason: "conversation" });
+      }
+      var r = state.reader;
+      var wasOpen = r.open;
+      var same = r.active !== null && Reader.sameTuple(r.active, tuple);
+      var changed = !wasOpen || !same;
+      if (!options.navMove) {
+        Reader.pushNavigation(r, tuple);
+      }
+      r.open = true;
+      if (!wasOpen || options.reveal === true) {
+        r.chatVisible = false; // the Reader opens first; showing the conversation is explicit
+      }
+      if (changed) {
+        r.readerLifetime++;
+        r.canonical = null;
+        r.measures = null;
+        r.measuresStatus = null;
+        r.status = "loading";
+        r.error = null;
+        r.annotationsStatus = "none";
+        r.annotationsPending = false;
+        r.annotationsError = null;
+        r.sourceGlassPending = null;
+        r.sourceGlassError = null;
+        r.sourceGlassUnknown = false;
+        r.sourceGlassOtherOpen = false;
+        r.sourceGlassDraft = "";
+        var remembered = r.glassByTuple[Reader.tupleKey(tuple)];
+        r.sourceGlass = remembered === undefined ? null : remembered;
+        if (state.favorites.removing) {
+          state.favorites.removing = null; // moving to another recipe invalidates a removal question
+        }
+      } else {
+        var kept = r.glassByTuple[Reader.tupleKey(tuple)];
+        if (kept !== undefined) {
+          r.sourceGlass = kept;
+        }
+      }
+      r.active = Reader.tupleOf(
+        tuple.conversationId,
+        tuple.messageId,
+        tuple.position,
+        tuple.title || (same && r.active ? r.active.title : "")
+      );
+      if (!r.deactivated) {
+        var selected = Reader.selectIntent(r, r.active, Identity);
+        if (!selected.ok) {
+          r.boundary = selected.reason === "unrepresentable" ? "unrepresentable" : null;
+        } else if (options.restored === true) {
+          // Same-tab restoration reopens the reading context without silently engaging the
+          // contextual composer: an ordinary question stays ordinary until an explicit
+          // re-engage. The frozen pointer schema is not extended with composer intent.
+          Reader.disengageIntent(r);
+        }
+      } else {
+        Reader.clearIntent(r);
+      }
+      if (options.restored !== true) {
+        r.restoreAttempted = true;
+        readerWritePointerIfPossible(r.active);
+      }
+      emit();
+      var mode = changed ? "open" : "refresh";
+      return track(readerFetch(Reader.copyTuple(r.active), r.sourceGlass, mode));
+    }
+
+    function openReader(conversationId, messageId, position, title, reveal) {
+      if (!readerAvailable() || !readerEnabled) {
+        return Promise.resolve({ ok: false, reason: "disabled" });
+      }
+      var tuple = Reader.tupleOf(conversationId, messageId, position, title);
+      return readerOpen(tuple, { reveal: reveal });
+    }
+
+    function closeReader() {
+      if (!readerAvailable()) {
+        return;
+      }
+      var r = state.reader;
+      if (!r.open && r.active === null && r.nav.length === 0 && r.intent === null) {
+        return;
+      }
+      var lifetime = r.readerLifetime + 1;
+      var attempted = r.restoreAttempted;
+      var keptConsent = r.consent;
+      var keptFence = r.annotationsFenced === true;
+      readerClearPointerFor(readerCurrentMarker());
+      Reader.resetState(r);
+      r.consent = keptConsent; // the captured question and recipe stay associated while hidden
+      r.annotationsFenced = keptFence; // a profile reconciliation fence outlives the pane
+      r.readerLifetime = lifetime;
+      r.restoreAttempted = attempted;
+      if (state.favorites.removing) {
+        state.favorites.removing = null;
+      }
+      emit();
+    }
+
+    function readerConversationChanged() {
+      if (!readerAvailable()) {
+        return;
+      }
+      var r = state.reader;
+      if (!r.open && r.active === null && r.nav.length === 0 && r.intent === null && r.consent === null) {
+        r.chatVisible = false;
+        return;
+      }
+      var lifetime = r.readerLifetime + 1;
+      var attempted = r.restoreAttempted;
+      var keptConsent = r.consent;
+      var keptFence = r.annotationsFenced === true;
+      readerClearPointerFor(readerCurrentMarker());
+      Reader.resetState(r);
+      r.consent = keptConsent; // hidden unless that conversation's captured recipe is open again
+      r.annotationsFenced = keptFence;
+      r.readerLifetime = lifetime;
+      r.restoreAttempted = attempted;
+      if (state.favorites.removing) {
+        state.favorites.removing = null;
+      }
+    }
+
+    function readerBack() {
+      if (!readerAvailable() || !state.reader.open) {
+        return Promise.resolve(false);
+      }
+      var target = Reader.goBack(state.reader);
+      if (target === null) {
+        return Promise.resolve(false);
+      }
+      return readerOpen(target, { navMove: true }).then(function (outcome) {
+        return Boolean(outcome && outcome.ok !== false);
+      });
+    }
+
+    function readerForward() {
+      if (!readerAvailable() || !state.reader.open) {
+        return Promise.resolve(false);
+      }
+      var target = Reader.goForward(state.reader);
+      if (target === null) {
+        return Promise.resolve(false);
+      }
+      return readerOpen(target, { navMove: true }).then(function (outcome) {
+        return Boolean(outcome && outcome.ok !== false);
+      });
+    }
+
+    function readerNavTo(index) {
+      if (!readerAvailable() || !state.reader.open || !Number.isInteger(index)) {
+        return Promise.resolve(false);
+      }
+      var r = state.reader;
+      if (index < 0 || index >= r.nav.length || index === r.navIndex) {
+        return Promise.resolve(false);
+      }
+      r.navIndex = index;
+      return readerOpen(Reader.copyTuple(r.nav[index]), { navMove: true }).then(function (outcome) {
+        return Boolean(outcome && outcome.ok !== false);
+      });
+    }
+
+    function readerReload() {
+      if (!readerAvailable() || !state.reader.open || !state.reader.active) {
+        return Promise.resolve(false);
+      }
+      var r = state.reader;
+      r.annotationsPending = true;
+      r.annotationsError = null;
+      if (r.status !== "ready") {
+        r.status = "loading";
+        r.error = null;
+      }
+      emit();
+      return track(readerFetch(Reader.copyTuple(r.active), r.sourceGlass, r.status === "loading" ? "open" : "refresh"));
+    }
+
+    function readerSetGlass(raw) {
+      if (!readerAvailable() || state.screen !== "app" || state.gate || !state.reader.open || !state.reader.active) {
+        return Promise.resolve({ ok: false, reason: "not_ready" });
+      }
+      if (state.reader.deactivated) {
+        return Promise.resolve({ ok: false, reason: "disabled" });
+      }
+      var checked = Reader.normalizeGlass(raw);
+      if (!checked.ok) {
+        return Promise.resolve({ ok: false, reason: "invalid" });
+      }
+      var r = state.reader;
+      var glass = checked.value;
+      if (glass === r.sourceGlass && r.sourceGlassPending === null) {
+        var shown = false;
+        if (r.sourceGlassError !== null) {
+          r.sourceGlassError = null;
+          shown = true;
+        }
+        if (glass !== null && glass !== 200 && glass !== 250) {
+          if (!r.sourceGlassOtherOpen) {
+            r.sourceGlassOtherOpen = true;
+            shown = true;
+          }
+          if (r.sourceGlassDraft !== String(glass)) {
+            r.sourceGlassDraft = String(glass);
+            shown = true;
+          }
+        }
+        if (shown) {
+          emit();
+        }
+        return Promise.resolve({ ok: true, reason: "unchanged" });
+      }
+      r.sourceGlassPending = glass;
+      r.sourceGlassError = null;
+      r.sourceGlassUnknown = false;
+      if (glass !== null && glass !== 200 && glass !== 250) {
+        r.sourceGlassOtherOpen = true;
+        r.sourceGlassDraft = String(glass);
+      }
+      var tuple = Reader.copyTuple(r.active);
+      emit();
+      return readerFetch(tuple, glass, "glass").then(function (outcome) {
+        if (outcome && outcome.ok && !outcome.annotations) {
+          return { ok: true };
+        }
+        if (outcome && outcome.annotations) {
+          return { ok: false, reason: outcome.annotations };
+        }
+        return { ok: false, reason: outcome && outcome.reason ? outcome.reason : "failed" };
+      });
+    }
+
+    function readerChooseUnknownGlass() {
+      if (!readerAvailable() || state.screen !== "app" || state.gate || !state.reader.open || !state.reader.active) {
+        return Promise.resolve({ ok: false, reason: "not_ready" });
+      }
+      if (state.reader.deactivated) {
+        return Promise.resolve({ ok: false, reason: "disabled" });
+      }
+      var r = state.reader;
+      r.sourceGlassUnknown = true;
+      r.sourceGlassPending = null;
+      r.sourceGlassError = null;
+      r.sourceGlassOtherOpen = false;
+      r.sourceGlass = null;
+      delete r.glassByTuple[Reader.tupleKey(r.active)];
+      var tuple = Reader.copyTuple(r.active);
+      emit();
+      return readerFetch(tuple, null, "glass").then(function (outcome) {
+        return Boolean(outcome && outcome.ok && !outcome.annotations);
+      });
+    }
+
+    function readerToggleGlassOther() {
+      var r = state.reader;
+      if (!readerAvailable() || state.screen !== "app" || state.gate || !r.open || !r.active) {
+        return { open: false };
+      }
+      r.sourceGlassOtherOpen = !r.sourceGlassOtherOpen;
+      emit();
+      return { open: r.sourceGlassOtherOpen };
+    }
+
+    function readerSyncGlassDraft(value) {
+      if (readerAvailable() && state.reader.open) {
+        state.reader.sourceGlassDraft = typeof value === "string" ? value : String(value);
+      }
+    }
+
+    function readerRetryMeasures() {
+      var r = state.reader;
+      if (!readerAvailable() || !r.open || !r.active) {
+        return Promise.resolve(false);
+      }
+      if (r.annotationsFenced) {
+        return track(loadProfile());
+      }
+      r.annotationsPending = true;
+      r.annotationsError = null;
+      emit();
+      return track(readerFetch(Reader.copyTuple(r.active), r.sourceGlass, "refresh"));
+    }
+
+    function readerToggleConversation() {
+      if (!readerAvailable()) {
+        return;
+      }
+      state.reader.chatVisible = state.reader.chatVisible === false;
+      emit();
+    }
+
+    function readerDisengageIntent() {
+      if (!readerAvailable()) {
+        return false;
+      }
+      var done = Reader.disengageIntent(state.reader);
+      emit();
+      return done;
+    }
+
+    function readerReengageIntent() {
+      if (!readerAvailable()) {
+        return { ok: false, reason: "disabled" };
+      }
+      var outcome = Reader.reengageIntent(state.reader, Identity);
+      emit();
+      return outcome;
+    }
+
+    function readerRefreshAnnotations() {
+      if (!readerAvailable() || !readerEnabled || state.screen !== "app" || state.gate) {
+        return;
+      }
+      var r = state.reader;
+      if (
+        !r.open ||
+        !r.active ||
+        r.deactivated ||
+        r.annotationsFenced ||
+        r.status !== "ready" ||
+        readerSuppressProfileFetch
+      ) {
+        return;
+      }
+      r.measures = null;
+      r.annotationsStatus = "pending";
+      r.annotationsPending = true;
+      r.annotationsError = null;
+      emit();
+      track(readerFetch(Reader.copyTuple(r.active), r.sourceGlass, "refresh"));
+    }
+
+    function readerProfileOutcome(kind) {
+      if (!readerAvailable() || !readerEnabled) {
+        return;
+      }
+      var r = state.reader;
+      if (kind === "rejected") {
+        return; // definitive pre-write refusal: the confirmed profile and still-valid annotations stay
+      }
+      if (kind === "saved") {
+        r.annotationsFenced = false;
+        if (!r.open || !r.active || r.deactivated) {
+          return;
+        }
+        if (r.status === "ready") {
+          readerRefreshAnnotations();
+        }
+        return;
+      }
+      if (kind === "ambiguous") {
+        // The fence belongs to the profile, not only to an open Reader: a recipe opened
+        // after the uncertain save stays without annotations until reconciliation too.
+        r.annotationsFenced = true;
+        if (!r.open || !r.active || r.deactivated) {
+          return;
+        }
+        r.measures = null;
+        r.annotationsStatus = "fenced";
+        r.annotationsPending = false;
+        r.annotationsError = null;
+        emit();
+        track(loadProfile()); // authoritative GET reconciles the fenced annotations
+      }
+    }
+
+    function readerProfileApplied() {
+      if (!readerAvailable()) {
+        readerTryRestorePointer();
+        return;
+      }
+      var r = state.reader;
+      if (r.annotationsFenced) {
+        r.annotationsFenced = false;
+        profileRevision++;
+      }
+      readerTryRestorePointer();
+      if (!readerEnabled || state.screen !== "app" || state.gate || !r.open || !r.active || r.deactivated) {
+        return;
+      }
+      if (readerSuppressProfileFetch || r.status !== "ready") {
+        return;
+      }
+      readerRefreshAnnotations();
+    }
+
+    function readerProfileLoadFinished() {
+      if (readerAvailable()) {
+        readerTryRestorePointer();
+      }
+    }
+
+    function readerTryRestorePointer() {
+      if (!readerAvailable() || !readerEnabled || state.reader.restoreAttempted) {
+        return;
+      }
+      if (state.screen !== "app" || state.gate || !readerEntryReady || state.profile.status === "loading") {
+        return;
+      }
+      if (!exactMode() || !gate.isOpen() || !continuity.marker || !storageUsable()) {
+        return;
+      }
+      state.reader.restoreAttempted = true;
+      if (state.section !== "chats") {
+        return;
+      }
+      var found = Reader.readPointer(storage, continuity.marker, {
+        owner: principal,
+        assetGeneration: ASSET_GENERATION,
+        now: nowFn(),
+        identity: Identity,
+        maxAgeMs: Reader.POINTER_MAX_AGE_MS,
+      });
+      if (found.state !== "ok" || found.tuple === null) {
+        return; // absent, malformed, wrong owner/asset, expired or foreign: fail closed, delete nothing
+      }
+      var target = found.tuple;
+      if (state.currentId === target.conversationId) {
+        track(readerOpen(target, { restored: true }));
+        return;
+      }
+      track(readerRestoreInto(target));
+    }
+
+    async function readerRestoreInto(target) {
+      var mine = epoch;
+      await selectConversation(target.conversationId);
+      if (mine !== epoch || state.screen !== "app" || state.gate || state.section !== "chats" || state.reader.open) {
+        return;
+      }
+      if (state.currentId !== target.conversationId) {
+        return; // the conversation was not restored: never substitute another recipe
+      }
+      await readerOpen(target, { restored: true });
+    }
+
+    async function readerOnResume() {
+      if (!readerAvailable() || !state.reader.open || !state.reader.active || state.screen !== "app" || state.gate) {
+        return;
+      }
+      if (!exactMode()) {
+        return;
+      }
+      var tuple = Reader.copyTuple(state.reader.active);
+      var mine = epoch;
+      readerSuppressProfileFetch = true;
+      try {
+        if (state.profile.status !== "loading") {
+          await loadProfile();
+        }
+      } finally {
+        readerSuppressProfileFetch = false;
+      }
+      if (mine !== epoch || state.gate || !state.reader.open || !state.reader.active) {
+        return;
+      }
+      if (!Reader.sameTuple(state.reader.active, tuple)) {
+        return;
+      }
+      var r = state.reader;
+      if (r.deactivated) {
+        return;
+      }
+      if (r.status === "ready" && !r.annotationsFenced) {
+        r.measures = null;
+        r.annotationsStatus = "pending";
+        r.annotationsPending = true;
+        r.annotationsError = null;
+        emit();
+      }
+      await readerFetch(tuple, r.sourceGlass, "refresh");
+    }
+
+    function newRecipeKey(cryptoApi) {
+      if (!cryptoApi || typeof cryptoApi.getRandomValues !== "function") {
+        throw new Error("no cryptographic random source");
+      }
+      var bytes = new Uint8Array(16);
+      cryptoApi.getRandomValues(bytes);
+      var text = "recipe-";
+      for (var i = 0; i < bytes.length; i++) {
+        text += (bytes[i] < 16 ? "0" : "") + bytes[i].toString(16);
+      }
+      return text;
+    }
+
+    function startBoundTurn(id, text, key, tuple, consent) {
+      var thread = ensureThread(id);
+      var now = nowFn();
+      state.pending[id] = {
+        owner: principal,
+        conversationId: id,
+        key: key,
+        text: text,
+        baseline: lastMessageId(thread),
+        phase: "sending",
+        reason: null,
+        sentAt: now,
+        startedAt: now,
+        attempts: 0,
+        failure: null,
+        checking: false,
+        timer: null,
+        waitCode: null,
+        intent: "bound",
+        selection: { message_id: tuple.messageId, position: tuple.position },
+        recipeTitle: tuple.title || "",
+        recipeConsent: consent
+          ? {
+              message_id: consent.message_id,
+              position: consent.position,
+              reset_boundary: consent.reset_boundary,
+            }
+          : null,
+        protocol: exactMode() ? "string-v1-continuity" : null,
+        localAttemptId: null,
+        boundEvidence: false,
+        fresh: true,
+        v2: exactMode(),
+      };
+      persist();
+      emit();
+      return track(attempt(id));
+    }
+
+    function validConsentBoundary(value) {
+      if (exactMode()) {
+        return Identity.isCanonical(value, "B");
+      }
+      return isCount(value) && value >= 0;
+    }
+
+    function readerConsentBound() {
+      var consent = state.reader.consent;
+      if (!consent || !consent.tuple || !validConsentBoundary(consent.resetBoundary)) {
+        return false;
+      }
+      var tuple = consent.tuple;
+      if (!Reader.validTuple(tuple, Identity)) {
+        return false;
+      }
+      if (!Reader.bindable(tuple, Identity).ok) {
+        return false;
+      }
+      var exact = exactMode();
+      var body = Reader.boundRecipeBody(tuple, { resetBoundary: consent.resetBoundary }, exact, Identity);
+      return Reader.consentMatches(body.consent, tuple, consent.resetBoundary, Identity);
+    }
+
+    function confirmReaderConsent() {
+      if (!readerAvailable() || !readerEnabled || state.screen !== "app" || state.gate) {
+        return Promise.resolve({ ok: false, reason: "not_ready" });
+      }
+      var consent = readerActiveConsent();
+      if (!consent || consent.phase === "sending") {
+        return Promise.resolve({ ok: false, reason: "not_ready" });
+      }
+      var id = consent.tuple.conversationId;
+      if (state.currentId !== id) {
+        return Promise.resolve({ ok: false, reason: "conversation" });
+      }
+      if (state.creating) {
+        return Promise.resolve({ ok: false, reason: "busy" });
+      }
+      if (!readerConsentBound()) {
+        consent.error = readerText().consentStale;
+        emit();
+        return Promise.resolve({ ok: false, reason: "invalid" });
+      }
+      if (state.pending[id]) {
+        var existing = state.pending[id];
+        var boundNonBlocking =
+          exactMode() &&
+          existing.v2 === true &&
+          existing.intent === "bound" &&
+          existing.phase !== "sending" &&
+          existing.phase !== "waiting";
+        if (!boundNonBlocking) {
+          return Promise.resolve({ ok: false, reason: "busy" });
+        }
+        detachedBoundTurns[id] = existing;
+      }
+      if (!(state.threads[id] && state.threads[id].synced)) {
+        return Promise.resolve({ ok: false, reason: "history" });
+      }
+      var prepared = prepareMessage(consent.text, maxLength);
+      if (!prepared.ok) {
+        state.reader.consent = null;
+        state.composerError = prepared.message;
+        emit();
+        return Promise.resolve({ ok: false, reason: prepared.reason });
+      }
+      var exact = exactMode();
+      var tuple = Reader.copyTuple(consent.tuple);
+      var body = Reader.boundRecipeBody(tuple, { resetBoundary: consent.resetBoundary }, exact, Identity);
+      if (!Reader.consentMatches(body.consent, tuple, consent.resetBoundary, Identity)) {
+        consent.error = readerText().consentStale;
+        emit();
+        return Promise.resolve({ ok: false, reason: "invalid" });
+      }
+      var block = exact
+        ? continuityMutationBlock({ category: "turn", intent: "bound", conversation: id })
+        : null;
+      if (block !== null) {
+        return Promise.resolve({ ok: false, reason: block });
+      }
+      var key = consent.key;
+      state.reader.consent = null;
+      state.composerError = null;
+      state.banner = null;
+      emit();
+      var done = startBoundTurn(id, prepared.text, key, tuple, body.consent);
+      return Promise.resolve({ ok: true, conversationId: id, done: done });
+    }
+
+    function cancelReaderConsent() {
+      var consent = state.reader.consent;
+      if (!consent) {
+        return null;
+      }
+      var text = consent.text;
+      state.reader.consent = null;
+      emit();
+      return text;
+    }
+
+    function favoriteTargetSource(favorite) {
+      if (favorite.kind === "structured") {
+        return {
+          kind: "structured",
+          message_id: favorite.messageId,
+          recipe_index: favorite.recipeIndex,
+        };
+      }
+      return { kind: "text" };
+    }
+
+    function sameFavoriteSource(left, right) {
+      if (!isObject(left) || !isObject(right) || left.kind !== right.kind) {
+        return false;
+      }
+      if (left.kind === "structured") {
+        return (
+          String(left.message_id) === String(right.message_id) &&
+          left.recipe_index === right.recipe_index
+        );
+      }
+      return true;
+    }
+
+    function favoriteSummaryById(id) {
+      var items = state.favorites.items;
+      for (var i = 0; i < items.length; i++) {
+        if (items[i].id === id) {
+          return items[i];
+        }
+      }
+      return null;
+    }
+
+    function captureFavoriteTarget(id) {
+      var favorites = state.favorites;
+      var summary = favoriteSummaryById(id);
+      var detailItem =
+        favorites.detail && favorites.detail.id === id && favorites.detail.status === "ready" && favorites.detail.item
+          ? favorites.detail.item
+          : null;
+      if (summary === null && detailItem === null) {
+        return { ok: false, reason: "unverified" };
+      }
+      if (summary !== null && detailItem !== null) {
+        if (
+          summary.version !== detailItem.version ||
+          summary.kind !== detailItem.kind ||
+          String(summary.messageId) !== String(detailItem.messageId) ||
+          summary.recipeIndex !== detailItem.recipeIndex
+        ) {
+          return { ok: false, reason: "changed" };
+        }
+      }
+      var item = detailItem || summary;
+      if (!isCount(item.version) || item.version < 1) {
+        return { ok: false, reason: "unverified" };
+      }
+      if (exactMode() && item.kind === "structured" && typeof item.messageId === "string" && !Identity.isCanonical(item.messageId, "M")) {
+        return { ok: false, reason: "unverified" };
+      }
+      return {
+        ok: true,
+        target: {
+          favoriteId: id,
+          title: item.title,
+          kind: item.kind,
+          version: item.version,
+          source: favoriteTargetSource(item),
+          owner: principal,
+          epoch: epoch,
+          generation: generation,
+          marker: continuity.marker || null,
+          operation: ++removeTargetSeq,
+        },
+      };
+    }
+
+    function favoriteCopyMatchesCaptured(item, captured) {
+      if (!isObject(item) || !isObject(captured)) {
+        return false;
+      }
+      if (typeof item.id !== "string" || typeof captured.favoriteId !== "string") {
+        return false;
+      }
+      if (item.id.toLowerCase() !== captured.favoriteId.toLowerCase()) {
+        return false;
+      }
+      if (!isCount(item.version) || item.version !== captured.version) {
+        return false;
+      }
+      if (item.kind !== captured.kind) {
+        return false;
+      }
+      return sameFavoriteSource(favoriteTargetSource(item), captured.source);
+    }
+
+    function showAuthoritativeFavoriteCopy(item) {
+      var favorites = state.favorites;
+      replaceFavoriteSummary(summaryOf(item));
+      if (
+        favorites.currentId === item.id &&
+        favorites.detail !== null &&
+        favorites.detail.id === item.id &&
+        favorites.editor === null
+      ) {
+        var shown = item;
+        if (shown.measures !== null && shown.measures.sourceGlassMl !== favorites.sourceGlass) {
+          shown = Object.assign({}, shown, { measures: null });
+        }
+        favorites.detail.status = "ready";
+        favorites.detail.item = shown;
+        favorites.detail.error = null;
+      }
+    }
+
+    function withholdCapturedRemoval(asked, notices) {
+      if (state.favorites.removing === asked) {
+        state.favorites.removing = null;
+      }
+      state.favorites.removeNotice = { kind: "error", text: notices };
+      emit();
+    }
+
+    function requireFavoriteRemovalReview(id) {
+      state.favorites.removeReviewRequired[id] = true;
+      return readerText().removeStale;
+    }
+
+    function verifyCapturedTarget(captured) {
+      if (!captured || typeof captured.favoriteId !== "string" || !UUID_PATTERN.test(captured.favoriteId)) {
+        return { ok: false, reason: "unverified" };
+      }
+      if (
+        captured.owner !== principal ||
+        captured.epoch !== epoch ||
+        captured.generation !== generation ||
+        (captured.marker || null) !== (continuity.marker || null)
+      ) {
+        return { ok: false, reason: "stale" };
+      }
+      var current = captureFavoriteTarget(captured.favoriteId);
+      if (!current.ok) {
+        return current;
+      }
+      var target = current.target;
+      if (
+        target.version !== captured.version ||
+        target.kind !== captured.kind ||
+        !sameFavoriteSource(target.source, captured.source)
+      ) {
+        return { ok: false, reason: "changed" };
+      }
+      return { ok: true, target: target };
+    }
+
+    async function reconcileCapturedRemoval(asked, captured) {
+      var mine = epoch;
+      var response = await http("GET", "/api/favorites/" + captured.favoriteId, { timeoutMs: READ_TIMEOUT_MS });
+      if (mine !== epoch || isStaleOutcome(response)) {
+        return;
+      }
+      if (authLossOutcome(response) === "definitive") {
+        handleAuthLost();
+        return;
+      }
+      var favorites = state.favorites;
+      if (response && response.status === 404) {
+        dropFavorite(captured.favoriteId);
+        if (favorites.currentId === captured.favoriteId) {
+          favorites.currentId = null;
+          favorites.detail = null;
+        }
+        if (favorites.removing === asked) {
+          favorites.removing = null;
+        }
+        favorites.removeNotice = null;
+        announce(TEXT.removed);
+        emit();
+        return;
+      }
+      if (response && response.status === 200 && response.jsonOk && response.unconfirmed !== true) {
+        var item = normalizeFavoriteDetail(response.json, captured.favoriteId);
+        if (item !== null) {
+          if (!favoriteCopyMatchesCaptured(item, captured)) {
+            if (favorites.removing === asked) {
+              favorites.removing = null;
+            }
+            favorites.removeNotice = { kind: "error", text: requireFavoriteRemovalReview(captured.favoriteId) };
+            showAuthoritativeFavoriteCopy(item);
+            emit();
+          }
+        }
+      }
+    }
+
+    function readerAskRemoveFavorite() {
+      if (!readerAvailable() || state.screen !== "app" || state.gate || !state.reader.open || !state.reader.active) {
+        return false;
+      }
+      var tuple = state.reader.active;
+      var items = state.favorites.items;
+      var found = null;
+      for (var i = 0; i < items.length; i++) {
+        if (
+          items[i].kind === "structured" &&
+          items[i].recipeIndex === tuple.position &&
+          String(items[i].messageId) === String(tuple.messageId)
+        ) {
+          found = items[i];
+          break;
+        }
+      }
+      if (found === null) {
+        state.favorites.removeNotice = { kind: "error", text: readerText().removeUnverified };
+        emit();
+        return false;
+      }
+      return askRemoveFavoriteImpl(found.id, true);
     }
 
     // --- the profile -------------------------------------------------------------------------
@@ -6657,6 +8454,7 @@
           applyProfile(profile);
           state.profile.status = "ready";
           state.profile.error = null;
+          readerProfileApplied();
           emit();
           return true;
         }
@@ -6668,6 +8466,7 @@
       }
       state.profile.status = "error";
       state.profile.error = { text: found.text || TEXT.profileFailed, correlationId: found.correlationId || null };
+      readerProfileLoadFinished();
       emit();
       return false;
     }
@@ -6826,6 +8625,7 @@
           if (exactMode()) {
             resolveRecoveryFor(response);
           }
+          readerProfileOutcome("saved");
           return { ok: true };
         }
       }
@@ -6852,6 +8652,7 @@
             correlationId: error.correlationId,
           };
         }
+        readerProfileOutcome("rejected");
         emit();
         return { ok: false, reason: "rejected" };
       }
@@ -6862,6 +8663,7 @@
         text: unavailableText(response, error),
         correlationId: error ? error.correlationId : null,
       };
+      readerProfileOutcome("ambiguous");
       emit();
       return { ok: false, reason: "unavailable" };
     }
@@ -7575,12 +9377,16 @@
       }
       // The title controls belong to the conversation that was open: another one (or the
       // new draft) gets its own, and no half-written title is carried over.
+      var previousConversation = state.currentId;
       state.titleEdit = null;
       state.titleInfoOpen = false;
       state.section = "chats";
       state.currentId = id;
       state.banner = null;
       state.composerError = null;
+      if (previousConversation !== id) {
+        readerConversationChanged();
+      }
       if (id === null) {
         emit();
         return;
@@ -8153,6 +9959,7 @@
 
     async function attempt(id) {
       var mine = epoch;
+      var sentGeneration = generation;
       var turn = turnFor(id);
       if (!turn) {
         return;
@@ -8160,8 +9967,10 @@
       cancelTimer(turn.timer);
       turn.timer = null;
       // A bound restored/recovered record needs the independent stored-turn evidence and
-      // the marked-key path first; it is never sent as an ordinary question.
-      if (exactMode() && turn.intent === "bound" && turn.boundEvidence !== true) {
+      // the marked-key path first; it is never sent as an ordinary question. A fresh bound
+      // question dispatched by this page (including the same-key consent correction) goes
+      // out with its exact recipe reference and, when explicitly confirmed, consent.
+      if (exactMode() && turn.intent === "bound" && turn.boundEvidence !== true && turn.fresh !== true) {
         return boundRecovery(id);
       }
       turn.attempts++;
@@ -8169,9 +9978,32 @@
       turn.failure = null;
       turn.checking = false;
       turn.startedAt = nowFn();
+      var body = { text: turn.text };
+      if (
+        readerAvailable() &&
+        turn.intent === "bound" &&
+        turn.boundEvidence !== true &&
+        turn.selection &&
+        typeof Reader.boundRecipeBody === "function"
+      ) {
+        var boundParts = Reader.boundRecipeBody(
+          {
+            conversationId: id,
+            messageId: turn.selection.message_id,
+            position: turn.selection.position,
+          },
+          turn.recipeConsent ? { resetBoundary: turn.recipeConsent.reset_boundary } : null,
+          exactMode(),
+          Identity
+        );
+        body.recipe = boundParts.recipe;
+        if (boundParts.consent) {
+          body.consent = boundParts.consent;
+        }
+      }
       var options = {
         headers: { "Idempotency-Key": turn.key },
-        json: { text: turn.text },
+        json: body,
         timeoutMs: MESSAGE_TIMEOUT_MS,
       };
       if (exactMode()) {
@@ -8209,6 +10041,20 @@
         return;
       }
       if (isStaleOutcome(response)) {
+        if (
+          generation === sentGeneration &&
+          readerAvailable() &&
+          turn.intent === "bound" &&
+          turn.fresh === true &&
+          turn.phase === "sending" &&
+          state.pending[id] === turn
+        ) {
+          // A newer verification can supersede this request while another recipe loads.
+          // Its response carries no authority. The local request has ended, so retain
+          // the captured turn as uncertain and use the existing read-only status path.
+          turn.fresh = false;
+          settle(id, turn, { type: "uncertain", reason: "unconfirmed" });
+        }
         return;
       }
       if (response && response.recovery && response.recovery.localAttemptId) {
@@ -8261,8 +10107,67 @@
           emit();
           return;
         case "rejected":
+          if (
+            readerAvailable() &&
+            turn.intent === "bound" &&
+            (outcome.code === "recipe_consent_required" || outcome.code === "recipe_consent_stale") &&
+            isObject(turn.selection) &&
+            validConsentBoundary(outcome.resetBoundary)
+          ) {
+            // Definitive pre-acceptance refusal: no turn was created and the marked key
+            // stays unconsumed. The explicit consent question is bound to this exact
+            // question, recipe and reset boundary; a corrected current consent may use
+            // the same marked key.
+            cancelTimer(turn.timer);
+            if (state.pending[id] !== turn) {
+              // A superseded or detach old turn's late refusal belongs to no live composer.
+              if (exactMode()) {
+                resolveTurnRecord(turn);
+              }
+              return;
+            }
+            delete state.pending[id];
+            if (recoveryByTurn[id] === turn.localAttemptId) {
+              delete recoveryByTurn[id];
+            }
+            if (exactMode()) {
+              resolveTurnRecord(turn);
+            }
+            // The captured question, recipe tuple and boundary are kept together; the
+            // prompt is shown only in the captured live recipe context (readerActiveConsent).
+            if (state.reader.consent === null) {
+              state.reader.consent = {
+                key: turn.key,
+                text: turn.text,
+                tuple: Reader.tupleOf(
+                  id,
+                  turn.selection.message_id,
+                  turn.selection.position,
+                  turn.recipeTitle || ""
+                ),
+                resetBoundary: outcome.resetBoundary,
+                phase: "asking",
+                stale: outcome.code === "recipe_consent_stale",
+                error: null,
+              };
+            }
+            emit();
+            return;
+          }
+          if (
+            readerAvailable() &&
+            turn.intent === "bound" &&
+            outcome.code === "recipe_reader_disabled"
+          ) {
+            readerDeactivate(); // Reader/intent deactivated; canonical access and ordinary chat remain
+          }
           turn.phase = "rejected";
-          turn.failure = { text: outcome.text, correlationId: outcome.correlationId, asNew: outcome.asNew, code: outcome.code };
+          turn.failure = {
+            text: outcome.text,
+            correlationId: outcome.correlationId,
+            asNew: turn.intent === "bound" ? false : outcome.asNew,
+            code: outcome.code,
+          };
           // A confirmed definitive pre-acceptance refusal leaves the key unconsumed and
           // creates no turn: the recoverable marker is resolved read-only.
           if (exactMode()) {
@@ -8645,6 +10550,14 @@
       if (state.creating) {
         return { ok: false, reason: "busy" };
       }
+      if (readerAvailable()) {
+        if (readerActiveConsent() !== null) {
+          return { ok: false, reason: "consent_pending" };
+        }
+        if (state.reader.consent) {
+          state.reader.consent = null; // a new question abandons a dormant old prompt
+        }
+      }
       var id = state.currentId;
       if (id !== null && state.pending[id]) {
         var existingTurn = state.pending[id];
@@ -8667,10 +10580,38 @@
       if (id !== null && !(state.threads[id] && state.threads[id].synced)) {
         return { ok: false, reason: "history" };
       }
+      var boundTuple = null;
+      if (
+        readerAvailable() &&
+        readerEnabled &&
+        state.reader.open &&
+        state.reader.engaged &&
+        state.reader.intent &&
+        !state.reader.deactivated &&
+        id !== null &&
+        state.reader.intent.conversationId === id &&
+        state.reader.active &&
+        Reader.sameTuple(state.reader.intent, state.reader.active)
+      ) {
+        var bindCheck = Reader.bindable(state.reader.intent, Identity);
+        if (!bindCheck.ok) {
+          if (bindCheck.reason === "unrepresentable") {
+            state.composerError = readerText().composerUnrepresentable;
+            emit();
+            return { ok: false, reason: "unrepresentable" };
+          }
+          return { ok: false, reason: "invalid" };
+        }
+        boundTuple = Reader.copyTuple(state.reader.intent);
+      }
       if (exactMode()) {
         var block = id === null
           ? continuityMutationBlock({ category: "operation", operation: "conversation_create", resource: { type: "conversation", conversation_id: null } })
-          : continuityMutationBlock({ category: "turn", intent: "ordinary", conversation: id });
+          : continuityMutationBlock(
+              boundTuple !== null
+                ? { category: "turn", intent: "bound", conversation: id }
+                : { category: "turn", intent: "ordinary", conversation: id }
+            );
         if (block !== null) {
           var blockedReason = block === "conflict" && id !== null ? "conflict" : block;
           return { ok: false, reason: blockedReason };
@@ -8678,7 +10619,7 @@
       }
       var key;
       try {
-        key = newIdempotencyKey(cryptoApi);
+        key = boundTuple !== null ? newRecipeKey(cryptoApi) : newIdempotencyKey(cryptoApi);
       } catch (ignored) {
         state.composerError = TEXT.noCrypto;
         emit();
@@ -8747,6 +10688,9 @@
           emit();
           return { ok: false, reason: "held" };
         }
+      }
+      if (boundTuple !== null) {
+        return { ok: true, conversationId: id, done: startBoundTurn(id, prepared.text, key, boundTuple, null) };
       }
       return { ok: true, conversationId: id, done: startTurn(id, prepared.text, key) };
     }
@@ -8925,6 +10869,7 @@
       state.favorites.items = state.favorites.items.filter(function (item) {
         return item.id !== id;
       });
+      delete state.favorites.removeReviewRequired[id];
     }
 
     async function loadFavorites() {
@@ -9223,6 +11168,7 @@
       state.section = "favorites";
       favorites.currentId = id;
       favorites.removing = null; // a question about another recipe is over
+      favorites.removeNotice = null;
       favorites.editor = null; // (the page asked before discarding a draft; see app.js)
       favorites.detail = {
         id: id,
@@ -9258,6 +11204,9 @@
           detail.status = "ready";
           detail.item = item;
           detail.error = null;
+          if (favorites.removeReviewRequired[id] === true) {
+            replaceFavoriteSummary(summaryOf(item));
+          }
           emit();
           return;
         }
@@ -10161,17 +12110,56 @@
       return state.favorites.editor !== null;
     }
 
-    // Removing is asked first, for the recipe that is open, and done only on the second click.
-    function askRemoveFavorite(id) {
+    // Removing is asked first, for the recipe that is open, and done only on the second
+    // click. The question is bound to the captured, verified saved copy (UUID, exact
+    // source, version and owner/session/operation); a changed copy invalidates it and a
+    // copy that cannot be verified withholds deletion. The target is never re-resolved.
+    function askRemoveFavoriteImpl(id, fromReader) {
       var favorites = state.favorites;
-      if (state.screen !== "app" || state.gate || favorites.currentId !== id || !favorites.detail || favorites.detail.status !== "ready") {
-        return;
+      if (state.screen !== "app" || state.gate) {
+        return false;
+      }
+      if (!fromReader) {
+        if (
+          state.section !== "favorites" ||
+          favorites.currentId !== id ||
+          !favorites.detail ||
+          favorites.detail.status !== "ready"
+        ) {
+          return false;
+        }
       }
       if (favorites.removing && favorites.removing.phase === "removing") {
-        return;
+        return false;
       }
-      favorites.removing = { id: id, phase: "asking", error: null };
+      if (fromReader && favorites.removeReviewRequired[id] === true) {
+        return false;
+      }
+      var captured = captureFavoriteTarget(id);
+      if (!captured.ok) {
+        favorites.removing = null;
+        favorites.removeNotice = {
+          kind: "error",
+          text: captured.reason === "changed" ? requireFavoriteRemovalReview(id) : readerText().removeUnverified,
+        };
+        emit();
+        return false;
+      }
+      favorites.removeNotice = null;
+      favorites.removing = {
+        id: id,
+        favoriteId: id,
+        captured: captured.target,
+        fromReader: fromReader === true,
+        phase: "asking",
+        error: null,
+      };
       emit();
+      return true;
+    }
+
+    function askRemoveFavorite(id) {
+      return askRemoveFavoriteImpl(id, false);
     }
 
     function cancelRemoveFavorite() {
@@ -10188,7 +12176,25 @@
         return { ok: false, reason: "not_asked" };
       }
       var mine = epoch;
-      var id = asked.id;
+      var favorites = state.favorites;
+      if (!asked.captured || !isObject(asked.captured)) {
+        withholdCapturedRemoval(asked, readerText().removeUnverified);
+        return { ok: false, reason: "unverified" };
+      }
+      var captured = asked.captured;
+      var id = captured.favoriteId;
+      if (favorites.removeReviewRequired[id] === true && (asked.fromReader || state.section !== "favorites")) {
+        withholdCapturedRemoval(asked, readerText().removeStale);
+        return { ok: false, reason: "review_required" };
+      }
+      var verified = verifyCapturedTarget(captured);
+      if (!verified.ok) {
+        withholdCapturedRemoval(
+          asked,
+          verified.reason === "changed" ? requireFavoriteRemovalReview(id) : readerText().removeUnverified
+        );
+        return { ok: false, reason: verified.reason };
+      }
       if (exactMode()) {
         var removeBlock = continuityMutationBlock({
           category: "operation",
@@ -10199,13 +12205,82 @@
           return { ok: false, reason: removeBlock };
         }
       }
-      var removeSource = favoriteSourceIdentity(id);
-      if (exactMode() && removeSource === null) {
+      var removeSource =
+        captured.source.kind === "structured"
+          ? {
+              kind: "structured",
+              message_id: String(captured.source.message_id),
+              recipe_index: captured.source.recipe_index,
+            }
+          : { kind: "text" };
+      if (exactMode() && (favoriteSourceIdentity(id) === null || !sameFavoriteSource(removeSource, captured.source))) {
         return { ok: false, reason: "invalid" };
       }
       asked.phase = "removing";
       asked.error = null;
       emit();
+      // The confirmation is bound to the captured UUID and its verified copy. A cached
+      // list or detail answer is not proof of the current saved copy: exact and Reader
+      // removals read that captured UUID again before sending DELETE and withhold it when
+      // the copy changed, disappeared, or cannot be verified (Scope AC-25).
+      if (exactMode() || asked.fromReader === true) {
+        var checkResponse = await http("GET", "/api/favorites/" + id, { timeoutMs: READ_TIMEOUT_MS });
+        if (mine !== epoch) {
+          return { ok: false, reason: "stale" };
+        }
+        if (state.favorites !== favorites || favorites.removing !== asked) {
+          return { ok: false, reason: "stale" };
+        }
+        if (isStaleOutcome(checkResponse)) {
+          return { ok: false, reason: "stale" };
+        }
+        var checkAuth = authLossOutcome(checkResponse);
+        if (checkAuth === "definitive") {
+          handleAuthLost();
+          return { ok: false, reason: "auth" };
+        }
+        if (checkAuth === "verify") {
+          recheck(undefined, true);
+          withholdCapturedRemoval(asked, readerText().removeUnverified);
+          return { ok: false, reason: "unverified" };
+        }
+        var checkFound = classifyRead(checkResponse, "favorite_not_found");
+        if (checkFound.type === "auth") {
+          handleAuthLost();
+          return { ok: false, reason: "auth" };
+        }
+        if (checkFound.type === "not_found") {
+          dropFavorite(id);
+          if (favorites.currentId === id) {
+            favorites.currentId = null;
+            favorites.detail = null;
+          }
+          if (favorites.editor !== null && favorites.editor.id === id) {
+            favorites.editor = null;
+          }
+          if (favorites.removing === asked) {
+            favorites.removing = null;
+          }
+          favorites.removeNotice = null;
+          announce(TEXT.removed);
+          emit();
+          return { ok: true };
+        }
+        var currentItem = checkFound.type === "ok" ? normalizeFavoriteDetail(checkFound.body, id) : null;
+        if (currentItem === null) {
+          withholdCapturedRemoval(asked, readerText().removeUnverified);
+          return { ok: false, reason: "unverified" };
+        }
+        if (!favoriteCopyMatchesCaptured(currentItem, captured)) {
+          showAuthoritativeFavoriteCopy(currentItem);
+          withholdCapturedRemoval(asked, requireFavoriteRemovalReview(id));
+          return { ok: false, reason: "changed" };
+        }
+      }
+      if (favorites.removeReviewRequired[id] === true && state.section !== "favorites") {
+        withholdCapturedRemoval(asked, readerText().removeStale);
+        return { ok: false, reason: "review_required" };
+      }
       var response = await http("DELETE", "/api/favorites/" + id, {
         timeoutMs: READ_TIMEOUT_MS,
         recovery: {
@@ -10247,6 +12322,7 @@
         if (favorites.removing === asked) {
           favorites.removing = null;
         }
+        favorites.removeNotice = null;
         announce(TEXT.removed);
         emit();
         return { ok: true };
@@ -10255,6 +12331,11 @@
         asked.phase = "error";
         asked.error = { text: outcome.text || TEXT.removeFailed, correlationId: outcome.correlationId || null };
         emit();
+        // An unknown DELETE outcome is reconciled only against the captured UUID; no other
+        // favorite is ever substituted for it.
+        if (exactMode() && asked.captured) {
+          track(reconcileCapturedRemoval(asked, asked.captured));
+        }
       }
       return { ok: false, reason: "failed" };
     }
@@ -12108,6 +14189,9 @@
       var continuityLogout =
         exactMode() || continuity.marker !== null || gate.state().generation !== null || pendingLogoutMarker !== null;
       var logoutMarker = continuity.marker || gate.state().generation || pendingLogoutMarker;
+      if (readerAvailable()) {
+        readerClearPointerFor(logoutMarker);
+      }
       gate.noteLogout();
       if (continuityLogout) {
         // New client: cleanup of known private formats follows Contract 8.2(6)(c) only
@@ -12559,6 +14643,7 @@
         var removing = favorites.removing && favorites.removing.id === detail.id ? favorites.removing : null;
         var editor = favorites.editor && favorites.editor.id === detail.id ? favorites.editor : null;
         current = {
+          scope: "favorites",
           id: detail.id,
           status: detail.status,
           title: detail.item ? detail.item.title : listed ? listed.title : "",
@@ -12583,6 +14668,7 @@
           // own draft text, never as a confirmed choice of its own.
           sourceGlassOtherOpen: favorites.sourceGlassOtherOpen === true,
           sourceGlassDraft: favorites.sourceGlassDraft,
+          removeNotice: favorites.removeNotice || null,
           updatedAt: detail.item ? detail.item.updatedAt : null,
           editor: editor
             ? {
@@ -12868,6 +14954,15 @@
               error: mark.error,
             };
           });
+          // WP-3: the Reader offers its own open control for every stored recipe, even
+          // when the structured-recipes Save control is switched off (generation OFF,
+          // Reader ON): recipe reading does not depend on the generation switch.
+          item.readerRecipes =
+            readerAvailable() && readerEnabled
+              ? message.recipes.map(function (recipe) {
+                  return { position: recipe.position, title: recipe.title };
+                })
+              : [];
           // With the feature on, only an answer that carries validated recipes has Save
           // controls -- one per recipe -- and an ordinary answer has none at all: the
           // legacy whole-answer button is not a fallback for it. With the feature off
@@ -12906,6 +15001,7 @@
         banner: null,
         section: "chats",
         favorites: { status: "idle", error: null, items: [], current: null },
+        reader: readerDisabledView(),
         shopping: {
           status: "idle",
           error: null,
@@ -12966,7 +15062,15 @@
           empty: false,
           items: [],
         },
-        composer: { locked: true, creating: false, hint: "", error: null, max: maxLength },
+        composer: {
+          locked: true,
+          creating: false,
+          hint: "",
+          error: null,
+          max: maxLength,
+          context: emptyComposerContext(),
+          consent: null,
+        },
       };
     }
 
@@ -12992,6 +15096,7 @@
         favorites: favoritesView(now),
         shopping: shoppingView(now),
         profile: profileView(),
+        reader: readerView(),
         currentId: state.currentId,
         busy: false,
         maxLength: maxLength,
@@ -13124,12 +15229,19 @@
       } else if (working) {
         hint = "Дождись ответа помощника.";
       }
+      var activeConsent = readerActiveConsent();
+      var consentActive = activeConsent !== null;
+      if (consentActive) {
+        hint = readerText().consentPendingHint;
+      }
       view.composer = {
-        locked: state.creating || blockingTurn || working || !readable,
+        locked: state.creating || blockingTurn || working || !readable || consentActive,
         creating: state.creating,
         hint: hint,
         error: state.composerError,
         max: maxLength,
+        context: readerComposerContextForView(),
+        consent: consentActive ? readerComposerConsentForView() : null,
       };
       return view;
     }
@@ -13286,6 +15398,24 @@
       checkSession: checkSession,
       idle: idle,
       getView: getView,
+      // PP-01-A2-3 WP-3: the Adaptive Workspace Reader.
+      openReader: openReader,
+      closeReader: closeReader,
+      reloadReader: readerReload,
+      readerBack: readerBack,
+      readerForward: readerForward,
+      readerNavTo: readerNavTo,
+      setReaderGlass: readerSetGlass,
+      chooseUnknownReaderGlass: readerChooseUnknownGlass,
+      toggleReaderGlassOther: readerToggleGlassOther,
+      syncReaderGlassDraft: readerSyncGlassDraft,
+      retryReaderMeasures: readerRetryMeasures,
+      toggleReaderConversation: readerToggleConversation,
+      disengageReaderIntent: readerDisengageIntent,
+      reengageReaderIntent: readerReengageIntent,
+      confirmReaderConsent: confirmReaderConsent,
+      cancelReaderConsent: cancelReaderConsent,
+      askReaderRemoveFavorite: readerAskRemoveFavorite,
       // PP-01-A2-3 WP-2: the continuity/identity state and explicit recovery actions.
       continuityState: continuityState,
       recoveries: function () {
