@@ -37,6 +37,7 @@ Not part of the accepted baseline and not implemented: voice/STT/TTS, long-term 
 | **KH-F05** | Family Recipe Digitization | P2 (provisional; owner has not ranked) | Proposed | Not built; retains the README meaning |
 | **HH-BRAND-01-FIX-02** | Fedya behavioral remediation — architectural investigation | **P1 — release gate** (after VPS maintenance) | Proposed | Investigation only; four areas; **no architecture selected** |
 | **KH-SHOP-02** | Standalone shopping lists | Future (sixth in the 2026-11-25 product priority order) | Proposed | Not built; only recipe-based shopping lists exist |
+| **— (unassigned)** | House Helper Feedback | Future | Deferred | Cross-module proposal recorded for later design |
 | **— (unassigned)** | Automotive Assistant | Future | Proposed | Direction only; no identifier, design or scope assigned |
 
 ID check: `KH-F06`, `KH-F07` and `HH-ALPHA-01` had **no prior use** in this repository before this document (verified by search on 2026-10-31). `KH-F01`–`KH-F05` remain the planned-feature identifiers already used in the root `README.md`; no identifier is redefined. `HH-BRAND-01-FIX-02` is the remediation-task identifier introduced by the 2026-11-25 behavioral-evaluation closure. `KH-SHOP-02` is the identifier used in the 2026-11-25 product priority order; this entry records it as the standalone-shopping-list direction and does not define or reopen any earlier `KH-SHOP-*` release. The Automotive Assistant direction deliberately has **no assigned identifier** until it is scoped.
@@ -416,6 +417,16 @@ and are not part of this item as recorded.
 
 **Implementation state.** Not built; not designed. The capability-language boundary is recorded in
 KHD-49 and in the HH-BRAND-01-FIX-02 investigation area 3.
+
+---
+
+## House Helper Feedback
+
+**Status:** Deferred. Cross-module proposal recorded on 2026-12-26. Implementation requires a separate scoped task and owner authorization.
+
+- Let users report a problem or suggest an improvement from any House Helper module. Submit feedback only after the user reviews and confirms it.
+- Use n8n to send the review team a Telegram notification after a confirmed submission.
+- Track submissions from all modules in one central queue with their source module and review status.
 
 ---
 

@@ -42,16 +42,11 @@ from house_helper.core.backend import (
     BackendRateLimitedError,
     BackendReply,
 )
+from house_helper.core.chat_intent import INTENT_CLARIFICATION, needs_intent_clarification
 from house_helper.core.identity import ConversationKey
 from house_helper.core.kitchen_prompt import KITCHEN_SYSTEM_PROMPT
 from house_helper.core.provider_settings import ProviderSettings
-from house_helper.core.recipe_requests import (
-    RECIPE_INTENT_CLARIFY,
-    is_plain_recipe,
-    recipe_intent_context,
-    recipes_from_replayed_prose,
-    repeat_text_from_history,
-)
+from house_helper.core.recipe_requests import recipes_from_replayed_prose, repeat_text_from_history
 from house_helper.core.recipes import parse_reply, render_parsed_reply
 
 logger = logging.getLogger(__name__)
@@ -197,13 +192,11 @@ class StandaloneOpenAIBackend:
         if repeated is not None:
             recipes = recipes_from_replayed_prose(repeated) if self._recipe_protocol else ()
             return BackendReply(text=repeated, recipes=recipes)
+        if needs_intent_clarification(messages):
+            return BackendReply(text=INTENT_CLARIFICATION)
 
         from openai import APIConnectionError, APIError, APITimeoutError, RateLimitError
 
-        filtered = recipe_intent_context(messages)
-        isolated = filtered is not messages
-        if isolated:
-            context_len = len(filtered)
         settings = self._settings
         label = f"{conversation.channel}:{conversation.subject}"
         if settings.reasoning_effort is None:
@@ -235,7 +228,7 @@ class StandaloneOpenAIBackend:
                 model=settings.model,
                 messages=[
                     {"role": "system", "content": system_prompt},
-                    *to_openai_messages(filtered),
+                    *to_openai_messages(messages),
                 ],
                 **settings.completion_params(),
             )
@@ -251,10 +244,7 @@ class StandaloneOpenAIBackend:
                 raise BackendContextLimitError("OpenAI context limit exceeded") from exc
             raise BackendError("OpenAI API error") from exc
 
-        reply = self._reply_from(response, label, self._recipe_protocol)
-        if isolated and (reply.recipes or is_plain_recipe(reply.text)):
-            return BackendReply(text=RECIPE_INTENT_CLARIFY, usage=reply.usage)
-        return reply
+        return self._reply_from(response, label, self._recipe_protocol)
 
     @staticmethod
     def _log_failure(what: str, exc: BaseException, label: str) -> None:

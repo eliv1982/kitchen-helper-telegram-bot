@@ -5,11 +5,11 @@ from datetime import timedelta
 import pytest
 
 from house_helper.core.backend import BackendReply, OpenAIBackend
+from house_helper.core.chat_intent import INTENT_CLARIFICATION
 from house_helper.core.chat_service import ChatService
 from house_helper.core.identity import ConversationKey
 from house_helper.core.openai_chat import StandaloneOpenAIBackend
 from house_helper.core.recipe_requests import (
-    RECIPE_INTENT_CLARIFY,
     RECIPE_REPEAT_CLARIFY,
     RECIPE_REPEAT_UNAVAILABLE,
     TRUNCATED_NOTE,
@@ -44,7 +44,6 @@ PROSE_RECIPE = "Для этого блюда нужна жаропрочная �
     GRATIN.servings, "\n" + GRATIN.servings
 )
 OTHER = render_recipe(PORRIDGE)
-CLARIFICATION = "Уточни, пожалуйста, что ты хочешь приготовить?"
 RAW_RECIPE = block({
     "title": GRATIN.title,
     "servings": GRATIN.servings,
@@ -63,62 +62,125 @@ def conversation_with(recipe_text, current):
 
 @pytest.mark.parametrize(
     ("source", "current"),
-    [(ORIGINAL, "Фружва"), (OTHER, "Щмпло?"), (OTHER, "…")],
+    [
+        (ORIGINAL, "Фружва"),
+        (OTHER, "Щмпло?"),
+        (OTHER, "…"),
+        ("Можно уточнить вопрос?", "Влптш"),
+        (None, "Фвапрл"),
+        (None, "asdf qwerty"),
+    ],
 )
-async def test_unanchored_short_turn_cannot_get_a_recipe_from_history(source, current):
-    class HistoryBiasedClient(FakeClient):
-        async def create(self, **kwargs):
-            messages = kwargs["messages"]
-            if any(message["role"] == "assistant" for message in messages):
-                self.outcome = response(RAW_RECIPE)
-            return await super().create(**kwargs)
-
-    client = HistoryBiasedClient(response(CLARIFICATION))
-    history = conversation_with(source, current)
-    reply = await complete(
-        StandaloneOpenAIBackend(SETTINGS, client=client, recipe_protocol=True), history
-    )
-
-    assert client.calls[0]["messages"][1:] == history[-1:]
-    assert reply.text == CLARIFICATION and reply.recipes == ()
-    assert history[1]["content"] == source
-
-
-@pytest.mark.parametrize(("protocol", "unwanted"), [(True, RAW_RECIPE), (False, ORIGINAL)])
-async def test_an_unsolicited_recipe_is_discarded_on_an_unanchored_short_turn(protocol, unwanted):
-    client = FakeClient(response(unwanted))
+@pytest.mark.parametrize("protocol", [False, True])
+async def test_unresolved_short_turn_gets_a_neutral_reply_without_the_provider(source, current, protocol):
+    client = FakeClient(AssertionError("an unresolved fragment reached the provider"))
     backend = StandaloneOpenAIBackend(SETTINGS, client=client, recipe_protocol=protocol)
-    reply = await complete(backend, conversation_with(OTHER, "Шмвор"))
-    assert reply.text == RECIPE_INTENT_CLARIFY
-    assert reply.recipes == ()
-    assert len(client.calls) == 1
+    messages = (
+        conversation_with(source, current) if source is not None
+        else [{"role": "user", "content": current}]
+    )
+    assert await complete(backend, messages) == BackendReply(text="Уточни, пожалуйста, чем я могу помочь.")
+    assert client.calls == []
 
 
-@pytest.mark.parametrize("current", ["Второе", "Гратен", "При какой температуре?", "На 5 порций"])
-async def test_current_reference_or_request_keeps_history(current):
+@pytest.mark.parametrize("current", [
+    "Второе", "2", "Пастернак", "Фольга?", "При какой температуре?", "На 5 порций",
+    "Рецепт", "Сырники?", "Яйца", "Гречка", "Сколько?", "Что купить?", "Привет!", "Првиет!", "Спасибо", "👋",
+])
+async def test_short_requests_greetings_and_current_references_keep_history(current):
     client = FakeClient()
-    history = conversation_with(ORIGINAL + "\nМожно также приготовить кашу.", current)
-    await complete(StandaloneOpenAIBackend(SETTINGS, client=client), history)
+    history = conversation_with(ORIGINAL + "\nФольга замедляет подрумянивание.", current)
+    reply = await complete(StandaloneOpenAIBackend(SETTINGS, client=client), history)
+    assert reply.text == "Сварите яйца."
     assert client.calls[0]["messages"][1:] == history
 
 
-async def test_legacy_telegram_adapter_uses_the_same_ambiguity_rule_and_repeats_plain_text(monkeypatch):
-    import api_client
+@pytest.mark.parametrize("current", ["Рецепт", "Брускетта?", "Яйца", "Привет!", "Hello!", "Carbonara?"])
+async def test_short_requests_and_greetings_work_without_history(current):
+    client = FakeClient()
+    messages = [{"role": "user", "content": current}]
+    await complete(StandaloneOpenAIBackend(SETTINGS, client=client), messages)
+    assert client.calls[0]["messages"][1:] == messages
 
+
+@pytest.mark.parametrize("current", [
+    "Хорошо.", "ЛАДНО!", "Окей", "Ага", "Угу", "Понял.", "Поняла", "Принято",
+    "Договорились", "Отлично!", "Пока!", "Счастливо", "Увидимся", "До свидания!",
+])
+@pytest.mark.parametrize("with_history", [False, True])
+async def test_acknowledgments_and_farewells_keep_the_normal_reply(current, with_history):
+    messages = (
+        conversation_with(ORIGINAL, current) if with_history
+        else [{"role": "user", "content": current}]
+    )
+    client = FakeClient(response("Хорошего дня!"))
+    reply = await complete(StandaloneOpenAIBackend(SETTINGS, client=client), messages)
+
+    assert reply.text == "Хорошего дня!"
+    (call,) = client.calls
+    assert call["messages"][1:] == messages
+
+
+async def test_legacy_telegram_adapter_clarifies_before_the_provider_and_keeps_context(monkeypatch):
     calls = []
 
     async def fake(messages, **kwargs):
         calls.append(messages)
-        return CLARIFICATION, None
+        return "Привет!", None
 
-    monkeypatch.setattr(api_client, "get_chat_response", fake)
+    monkeypatch.setattr("api_client.get_chat_response", fake)
     backend = OpenAIBackend()
     ambiguous = conversation_with(ORIGINAL, "Фружва")
-    assert (await complete(backend, ambiguous)).text == CLARIFICATION
-    assert calls == [ambiguous[-1:]]
+    assert await complete(backend, ambiguous) == BackendReply(text=INTENT_CLARIFICATION)
+    assert calls == []
+
+    greeting = conversation_with(ORIGINAL, "Првиет!")
+    assert (await complete(backend, greeting)).text == "Привет!"
+    assert calls == [greeting]
+
     repeated = await complete(backend, conversation_with(ORIGINAL, "Можешь повторить рецепт?"))
     assert repeated.text == ORIGINAL
-    assert len(calls) == 1
+    assert calls == [greeting]
+
+
+async def test_web_stores_neutral_clarification_and_keeps_earlier_context(tmp_path):
+    client = FakeClient(response(RAW_RECIPE))
+    backend = StandaloneOpenAIBackend(SETTINGS, client=client, recipe_protocol=True)
+    async with chat_app(tmp_path, backend, structured_recipes=True) as chat:
+        conversation = await chat.create()
+        original = await chat.send(conversation, "Как запечь пастернак?", "original")
+        clarified = await chat.send(conversation, "Фружва?", "ambiguous")
+        retried = await chat.send(conversation, "Фружва?", "ambiguous")
+        clarified_again = await chat.send(conversation, "Фружва?", "ambiguous-again")
+
+        assert original.status_code == clarified.status_code == clarified_again.status_code == 201
+        assert retried.status_code == 200
+        message = clarified.json()["assistant_message"]
+        assert message["text"] == clarified_again.json()["assistant_message"]["text"] == INTENT_CLARIFICATION
+        assert not message.get("recipes")
+        assert retried.json()["assistant_message"] == message
+        assert len(client.calls) == 1
+
+        client.outcome = response("Да, подойдет пергамент.")
+        follow_up = await chat.send(conversation, "Пастернак?", "follow-up")
+
+    assert follow_up.json()["assistant_message"]["text"] == "Да, подойдет пергамент."
+    assert client.calls[1]["messages"][2]["content"] == original.json()["assistant_message"]["text"]
+
+
+async def test_linked_telegram_delivers_neutral_clarification_after_a_recipe(tmp_path):
+    client = FakeClient(response(RAW_RECIPE))
+    backend = StandaloneOpenAIBackend(SETTINGS, client=client, recipe_protocol=True)
+    async with telegram_app(tmp_path, backend, structured_recipes=True) as telegram:
+        await telegram.pair()
+        await telegram.deliver(MOTHER, "Как запечь пастернак?")
+        assert save_buttons(telegram.bot.sent[-1])
+
+        await telegram.deliver(MOTHER, "Шмвор?")
+        assert telegram.bot.texts(MOTHER)[-1] == INTENT_CLARIFICATION
+        assert not save_buttons(telegram.bot.sent[-1])
+
+    assert len(client.calls) == 1
 
 
 async def test_legacy_telegram_repeat_uses_only_the_current_dialog_history(monkeypatch):

@@ -19,13 +19,9 @@ SDK nor the Telegram-side provider layer just by starting.
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from house_helper.core.chat_intent import INTENT_CLARIFICATION, needs_intent_clarification
 from house_helper.core.identity import ConversationKey
-from house_helper.core.recipe_requests import (
-    RECIPE_INTENT_CLARIFY,
-    is_plain_recipe,
-    recipe_intent_context,
-    repeat_text_from_history,
-)
+from house_helper.core.recipe_requests import repeat_text_from_history
 from house_helper.core.recipes import Recipe
 
 
@@ -132,18 +128,18 @@ class OpenAIBackend:
         repeated = repeat_text_from_history(messages)
         if repeated is not None:
             return BackendReply(text=repeated)
+        if needs_intent_clarification(messages):
+            return BackendReply(text=INTENT_CLARIFICATION)
 
         # Deferred on purpose, see the module docstring.
         import api_client
         from openai import APIConnectionError, APIError, APITimeoutError, RateLimitError
 
-        filtered = recipe_intent_context(messages)
-        isolated = filtered is not messages
         try:
             text, usage = await api_client.get_chat_response(
-                filtered,
+                messages,
                 user_id=_log_label(conversation),
-                context_len=len(filtered) if isolated else context_len,
+                context_len=context_len,
             )
         except RateLimitError as exc:
             raise BackendRateLimitedError("OpenAI rate limit exceeded") from exc
@@ -153,6 +149,4 @@ class OpenAIBackend:
             raise BackendEmptyResponseError("OpenAI response is unusable") from exc
         except APIError as exc:
             raise BackendError("OpenAI API error") from exc
-        if isolated and is_plain_recipe(text):
-            text = RECIPE_INTENT_CLARIFY
         return BackendReply(text=text, usage=usage)
