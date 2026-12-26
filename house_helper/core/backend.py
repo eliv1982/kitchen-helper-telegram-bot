@@ -1,13 +1,11 @@
 """The boundary between the chat core and the AI provider.
 
 The core talks to a ChatBackend and nothing else, so it can be exercised
-offline with a fake. OpenAIBackend is the only real implementation: a thin
-adapter over api_client that turns the provider's exceptions into the
-backend errors below and leaves everything else alone.
+offline with a fake. OpenAIBackend is the legacy Telegram adapter over api_client.
+The web adapter uses explicit settings in core.openai_chat.
 
-api_client.py stays where it is and is still the only code that talks to
-OpenAI; this module reaches it through the module attribute on every call, so
-replacing api_client.get_chat_response at runtime keeps working.
+The Telegram adapter reaches api_client.get_chat_response through the module
+attribute on every provider call, so replacing it at runtime keeps working.
 
 api_client is imported when the adapter first runs, not when this module is
 imported: it pulls in config, which reads the .env file at import time, and
@@ -22,6 +20,12 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from house_helper.core.identity import ConversationKey
+from house_helper.core.recipe_requests import (
+    RECIPE_INTENT_CLARIFY,
+    is_plain_recipe,
+    recipe_intent_context,
+    repeat_text_from_history,
+)
 from house_helper.core.recipes import Recipe
 
 
@@ -126,15 +130,21 @@ class OpenAIBackend:
         conversation: ConversationKey,
         context_len: int,
     ) -> BackendReply:
+        repeated = repeat_text_from_history(messages)
+        if repeated is not None:
+            return BackendReply(text=repeated)
+
         # Deferred on purpose, see the module docstring.
         import api_client
         from openai import APIConnectionError, APIError, APITimeoutError, RateLimitError
 
+        filtered = recipe_intent_context(messages)
+        isolated = filtered is not messages
         try:
             text, usage = await api_client.get_chat_response(
-                messages,
+                filtered,
                 user_id=_log_label(conversation),
-                context_len=context_len,
+                context_len=len(filtered) if isolated else context_len,
             )
         except RateLimitError as exc:
             raise BackendRateLimitedError("OpenAI rate limit exceeded") from exc
@@ -144,4 +154,6 @@ class OpenAIBackend:
             raise BackendEmptyResponseError("OpenAI response is unusable") from exc
         except APIError as exc:
             raise BackendError("OpenAI API error") from exc
+        if isolated and is_plain_recipe(text):
+            text = RECIPE_INTENT_CLARIFY
         return BackendReply(text=text, usage=usage)

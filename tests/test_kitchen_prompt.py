@@ -64,7 +64,7 @@ def test_the_telegram_provider_layer_uses_the_shared_prompt():
 
 def test_the_prompt_is_russian_and_bounded():
     assert PROMPT == PROMPT.strip()
-    # It is sent with every request: it costs tokens. 10764 characters now (the photo
+    # It is sent with every request: it costs tokens. The FIX-01 prompt was 10764 characters (the photo
     # section, KH-F07A's ingredient block and KH-MENU-01A's occasion/budget block,
     # including the three-state availability and scoped-restriction rules the Codex
     # audit required, KH-MENU-01A-FIX-01's optional-inventory, two-section shopping-list
@@ -73,11 +73,11 @@ def test_the_prompt_is_russian_and_bounded():
     # KH-MENU-01B's combined affordability/originality and complete ingredient-accounting
     # rules, HH-BRAND-01's owner-provided persona replacing the old tone clause, and
     # HH-BRAND-01-FIX-01's intent rule, language rule and domestic-assistant opening);
-    # 10800 is the ceiling this test allows. The FIX-01 correction added 1089
+    # 11400 allows the FIX-02 intent, repeat and capability rules. The FIX-01 correction added 1089
     # characters (+15.6%); the Codex-FAIL remediation added 413 (+5.1%); KH-MENU-01B
     # added 1348 (+15.9%); HH-BRAND-01 added 234 (+2.39%); HH-BRAND-01-FIX-01 added
     # 720 (+7.17%).
-    assert 500 < len(PROMPT) < 10800
+    assert 500 < len(PROMPT) < 11400
     assert "по-русски" in PROMPT
     cyrillic = sum("а" <= c.lower() <= "я" or c.lower() == "ё" for c in PROMPT)
     assert cyrillic > 0.7 * sum(c.isalpha() for c in PROMPT)
@@ -168,10 +168,9 @@ def test_the_prompt_promises_only_the_favorites_the_workflow_can_keep():
         ("a photo is described by what is visible", "Опирайся только на то, что видно"),
         ("food on a photo is the basis for options", "Продукты на фото — основа для вариантов блюд"),
         ("unclear is called unclear", "нечёткое или нечитаемое назови нечётким"),
-        ("appliances: only the obvious and safe", "только очевидное и безопасное"),
-        ("appliances: no guessing the model, fault or inside", "Не угадывай модель, причину поломки и устройство внутри"),
-        ("appliances: no repairs, bypassing, gas or electrics", "не советуй разбирать, чинить, обходить защиту, трогать газ и электрику"),
-        ("when unsure: the model, the manual or another photo", "попроси модель прибора, инструкцию или ещё одно фото"),
+        ("appliance details are used for cooking", "используй только видимые детали, важные для приготовления блюда"),
+        ("appliances: no repairs, bypassing, gas or electrics", "Не советуй разбирать, чинить, обходить защиту, трогать газ и электрику"),
+        ("an unclear cooking setting goes to the manual", "Если нужный режим неясен, предложи свериться с инструкцией"),
         ("a risk goes to a repairer", "посоветуй мастера"),
     ],
 )

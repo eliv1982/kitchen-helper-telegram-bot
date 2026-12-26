@@ -101,13 +101,22 @@ from uuid import UUID
 import sqlalchemy as sa
 from sqlalchemy.orm import Session as OrmSession
 
-from house_helper.core.recipes import Recipe
+from house_helper.core.backend import BackendReply
+from house_helper.core.recipe_requests import (
+    RECIPE_REPEAT_CLARIFY,
+    RECIPE_REPEAT_UNAVAILABLE,
+    TRUNCATED_NOTE,
+    is_literal_recipe_repeat,
+    plain_recipe_count,
+)
+from house_helper.core.recipes import Recipe, render_recipe
 from house_helper.persistence import attachments as att
 from house_helper.persistence import message_recipes
 from house_helper.persistence.base import RETENTION, utcnow
 from house_helper.persistence.conversations import (
     ConversationNotFound,
     build_context,
+    context_history,
     current_reset_boundary,
     owns_conversation,
 )
@@ -490,6 +499,53 @@ def _bound_validity(
     return True, None, recipe
 
 
+def _repeat_stored_recipe(
+    stored: message_recipes.StoredRecipe, original_text: str | None = None
+) -> BackendReply:
+    # Store the selected recipe in position zero of the new response. A Reader
+    # binding authorizes the selected recipe alone, so it supplies no surrounding text.
+    recipe = Recipe(0, stored.title, stored.servings, stored.ingredients, stored.steps)
+    text = original_text if original_text is not None else render_recipe(recipe)
+    return BackendReply(text=text, recipes=(recipe,))
+
+
+def _repeat_recipe_in_history(
+    session: OrmSession,
+    user_id: UUID,
+    message: Message,
+    *,
+    now: datetime,
+    max_messages: int,
+) -> BackendReply:
+    earlier = context_history(
+        session, message.conversation_id, message.id, now=now, max_messages=max_messages
+    )
+    answers = [row for row in reversed(earlier) if row.role == MessageRole.ASSISTANT.value]
+    summaries = message_recipes.summaries_for_messages(session, [row.id for row in answers])
+    for row in answers:
+        recipes = summaries.get(row.id, ())
+        count = max(len(recipes), plain_recipe_count(row.content))
+        if not count:
+            continue
+        result = session.scalar(
+            sa.select(TurnRequest.result_payload).where(TurnRequest.assistant_message_id == row.id)
+        )
+        if row.content.endswith(TRUNCATED_NOTE) or (isinstance(result, dict) and result.get("truncated")):
+            break
+        if count > 1:
+            return BackendReply(text=RECIPE_REPEAT_CLARIFY)
+        if not recipes:
+            return BackendReply(text=row.content)
+        try:
+            stored = _resolve_recipe(
+                session, user_id, message.conversation_id, row.id, recipes[0].position, now=now
+            )
+        except RecipeUnavailable:
+            break
+        return _repeat_stored_recipe(stored, row.content)
+    return BackendReply(text=RECIPE_REPEAT_UNAVAILABLE)
+
+
 def _recipe_context_block(recipe: message_recipes.StoredRecipe) -> str:
     """The complete stored recipe as explicitly framed application data.
 
@@ -703,6 +759,7 @@ class Claim:
     recipe_message_id: Optional[int] = None
     recipe_position: Optional[int] = None
     recipe_reset_boundary: Optional[int] = None
+    recipe_repeat: Optional[BackendReply] = None
 
 
 @dataclass(frozen=True)
@@ -847,9 +904,27 @@ def _claim(
         # Never silently claim a bound request without its recipe (A2-I12). Every caller
         # resolves the recipe first; this is the last guard, and it rolls back.
         raise RuntimeError("a bound request cannot be claimed without its resolved recipe")
-    recipe_block = (
-        _recipe_context_block(stored_recipe) if stored_recipe is not None else None
-    )
+    recipe_repeat = None
+    if is_literal_recipe_repeat(message.content) and not att.refs_for_messages(
+        session, [message.id], now=now
+    ):
+        recipe_repeat = (
+            _repeat_stored_recipe(stored_recipe)
+            if stored_recipe is not None
+            else _repeat_recipe_in_history(
+                session, user_id, message, now=now, max_messages=max_context_messages
+            )
+        )
+    context = []
+    if recipe_repeat is None:
+        context = build_context(
+            session,
+            turn.conversation_id,
+            message.id,
+            now=now,
+            max_messages=max_context_messages,
+            recipe_block=_recipe_context_block(stored_recipe) if stored_recipe is not None else None,
+        )
     return Claim(
         turn_id=turn.id,
         conversation_id=turn.conversation_id,
@@ -857,18 +932,12 @@ def _claim(
         retry=retry,
         user_message_id=message.id,
         user_message_created_at=message.created_at,
-        context=build_context(
-            session,
-            turn.conversation_id,
-            message.id,
-            now=now,
-            max_messages=max_context_messages,
-            recipe_block=recipe_block,
-        ),
+        context=context,
         user_id=user_id,
         recipe_message_id=turn.recipe_message_id,
         recipe_position=turn.recipe_position,
         recipe_reset_boundary=turn.recipe_reset_boundary,
+        recipe_repeat=recipe_repeat,
     )
 
 

@@ -122,6 +122,7 @@ from house_helper.core.identity import ConversationKey
 from house_helper.core.limits import MAX_HISTORY_MESSAGES
 from house_helper.core.orthography import replace_yo
 from house_helper.core.outcomes import OutcomeStatus
+from house_helper.core.recipe_requests import TRUNCATED_NOTE
 from house_helper.core.recipes import Recipe
 from house_helper.persistence import attachments, message_recipes, turns
 from house_helper.persistence.conversations import ConversationNotFound
@@ -144,14 +145,6 @@ LEASE_MARGIN_SECONDS = 30.0
 # How long aclose() lets running turns finish, and then how long it lets the cancelled
 # ones (and the database units they wait for) settle.
 DEFAULT_SHUTDOWN_GRACE_SECONDS = 10.0
-
-# What an answer cut off at the length cap ends with. It is part of the stored text, so
-# the history says it too and the assistant, shown it in the next context, knows what
-# "go on" refers to.
-TRUNCATED_NOTE = (
-    "\n\n…\n(Ответ получился слишком длинным и оборвался. "
-    "Напишите «продолжи», чтобы получить остальное.)"
-)
 
 # The code of a request that was cut off by the runner stopping (the same word as
 # persistence.turns uses for a request retired because its lease ran out).
@@ -727,11 +720,13 @@ class WebTurnRunner:
         self, claim: turns.Claim, conversation_id: UUID, correlation_id: str
     ) -> tuple[str, bool, tuple[Recipe, ...]]:
         """The reply as (text, truncated, recipes). `text` is the rendered answer a person
-        may read; `recipes` are the validated recipes the backend parsed from the same
-        provider answer before rendering it (empty when it spoke no protocol or the
-        answer carried none). Raises the ApiError that says why there is none.
+        may read; `recipes` are the validated recipes carried by a generated or replayed
+        answer. Raises the ApiError that says why there is no reply.
         Cancellation is not an error to report: the request is marked interrupted and the
         cancellation goes on."""
+        if claim.recipe_repeat is not None:
+            return claim.recipe_repeat.text, False, claim.recipe_repeat.recipes
+
         try:
             reply = await asyncio.wait_for(
                 self._backend.complete(

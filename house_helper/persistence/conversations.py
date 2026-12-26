@@ -64,6 +64,7 @@ from typing import Any, Callable, Optional
 from uuid import UUID
 
 import sqlalchemy as sa
+from sqlalchemy.engine import Row
 from sqlalchemy.orm import Session as OrmSession
 from sqlalchemy.orm.attributes import set_committed_value
 
@@ -761,6 +762,44 @@ def advance_context_reset(
     return note.id
 
 
+def context_history(
+    session: OrmSession,
+    conversation_id: UUID,
+    current_message_id: int,
+    *,
+    now: datetime,
+    max_messages: int,
+) -> list[Row[tuple[int, str, str]]]:
+    """The earlier message rows eligible for this turn, oldest first."""
+    reset_after = current_reset_boundary(session, conversation_id, now=now)
+    completed_questions = sa.select(TurnRequest.user_message_id).where(
+        TurnRequest.conversation_id == conversation_id,
+        TurnRequest.status == TurnStatus.COMPLETED.value,
+    )
+    earlier = session.execute(
+        sa.select(Message.id, Message.role, Message.content)
+        .where(
+            Message.conversation_id == conversation_id,
+            Message.id < current_message_id,
+            Message.id > reset_after,
+            Message.expires_at > now,
+            sa.or_(
+                Message.role == MessageRole.ASSISTANT.value,
+                sa.and_(
+                    Message.role == MessageRole.USER.value,
+                    Message.id.in_(completed_questions),
+                ),
+            ),
+        )
+        .order_by(Message.id.desc())
+        .limit(max(max_messages - 1, 0))
+    ).all()
+    earlier.reverse()
+    while earlier and earlier[0].role != MessageRole.USER.value:
+        earlier.pop(0)
+    return earlier
+
+
 def build_context(
     session: OrmSession,
     conversation_id: UUID,
@@ -803,32 +842,9 @@ def build_context(
     boundary and be excluded from `earlier`; it is carried here on purpose, and the rest of
     the conversation keeps its ordinary reset filtering.
     """
-    reset_after = current_reset_boundary(session, conversation_id, now=now)
-    completed_questions = sa.select(TurnRequest.user_message_id).where(
-        TurnRequest.conversation_id == conversation_id,
-        TurnRequest.status == TurnStatus.COMPLETED.value,
+    earlier = context_history(
+        session, conversation_id, current_message_id, now=now, max_messages=max_messages
     )
-    earlier = session.execute(
-        sa.select(Message.id, Message.role, Message.content)
-        .where(
-            Message.conversation_id == conversation_id,
-            Message.id < current_message_id,
-            Message.id > reset_after,
-            Message.expires_at > now,
-            sa.or_(
-                Message.role == MessageRole.ASSISTANT.value,
-                sa.and_(
-                    Message.role == MessageRole.USER.value,
-                    Message.id.in_(completed_questions),
-                ),
-            ),
-        )
-        .order_by(Message.id.desc())
-        .limit(max(max_messages - 1, 0))
-    ).all()
-    earlier.reverse()
-    while earlier and earlier[0].role != MessageRole.USER.value:
-        earlier.pop(0)
 
     current = session.scalar(
         sa.select(Message.content).where(

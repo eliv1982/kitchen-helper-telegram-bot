@@ -45,6 +45,12 @@ from house_helper.core.backend import (
 from house_helper.core.identity import ConversationKey
 from house_helper.core.kitchen_prompt import KITCHEN_SYSTEM_PROMPT
 from house_helper.core.provider_settings import ProviderSettings
+from house_helper.core.recipe_requests import (
+    RECIPE_INTENT_CLARIFY,
+    is_plain_recipe,
+    recipe_intent_context,
+    repeat_text_from_history,
+)
 from house_helper.core.recipes import parse_reply, render_parsed_reply
 
 logger = logging.getLogger(__name__)
@@ -145,9 +151,9 @@ class StandaloneOpenAIBackend:
     RECIPE_PROTOCOL_PROMPT appended, and the answer is parsed by
     house_helper.core.recipes *before* it is rendered. `BackendReply.text` is the
     plain text a person reads (never a marker or JSON block), and `BackendReply.recipes`
-    carries the validated recipes the same answer produced. One provider call, the
-    same token limits, no response_format. With the switch off, nothing of the protocol
-    is sent and the answer is returned exactly as before.
+    carries the validated recipes the same answer produced. Generation uses one provider
+    call with the configured token limits. A literal repeat can be answered from history
+    before the client is needed, with or without the protocol enabled.
     """
 
     def __init__(
@@ -186,8 +192,16 @@ class StandaloneOpenAIBackend:
         conversation: ConversationKey,
         context_len: int,
     ) -> BackendReply:
+        repeated = repeat_text_from_history(messages)
+        if repeated is not None:
+            return BackendReply(text=repeated)
+
         from openai import APIConnectionError, APIError, APITimeoutError, RateLimitError
 
+        filtered = recipe_intent_context(messages)
+        isolated = filtered is not messages
+        if isolated:
+            context_len = len(filtered)
         settings = self._settings
         label = f"{conversation.channel}:{conversation.subject}"
         if settings.reasoning_effort is None:
@@ -219,7 +233,7 @@ class StandaloneOpenAIBackend:
                 model=settings.model,
                 messages=[
                     {"role": "system", "content": system_prompt},
-                    *to_openai_messages(messages),
+                    *to_openai_messages(filtered),
                 ],
                 **settings.completion_params(),
             )
@@ -235,7 +249,10 @@ class StandaloneOpenAIBackend:
                 raise BackendContextLimitError("OpenAI context limit exceeded") from exc
             raise BackendError("OpenAI API error") from exc
 
-        return self._reply_from(response, label, self._recipe_protocol)
+        reply = self._reply_from(response, label, self._recipe_protocol)
+        if isolated and (reply.recipes or is_plain_recipe(reply.text)):
+            return BackendReply(text=RECIPE_INTENT_CLARIFY, usage=reply.usage)
+        return reply
 
     @staticmethod
     def _log_failure(what: str, exc: BaseException, label: str) -> None:
