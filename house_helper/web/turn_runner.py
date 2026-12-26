@@ -122,7 +122,7 @@ from house_helper.core.identity import ConversationKey
 from house_helper.core.limits import MAX_HISTORY_MESSAGES
 from house_helper.core.orthography import replace_yo
 from house_helper.core.outcomes import OutcomeStatus
-from house_helper.core.recipe_requests import TRUNCATED_NOTE
+from house_helper.core.recipe_requests import TRUNCATED_NOTE, recipes_from_replayed_prose
 from house_helper.core.recipes import Recipe
 from house_helper.persistence import attachments, message_recipes, turns
 from house_helper.persistence.conversations import ConversationNotFound
@@ -262,6 +262,7 @@ class WebTurnRunner:
         lease_margin_seconds: float = LEASE_MARGIN_SECONDS,
         shutdown_grace_seconds: float = DEFAULT_SHUTDOWN_GRACE_SECONDS,
         recipe_reader_enabled: bool = False,
+        structured_recipes: bool = False,
     ) -> None:
         self._database = database
         self._backend = backend
@@ -272,6 +273,7 @@ class WebTurnRunner:
         # PP-01-A2-1: whether a *new* recipe-bound request may be accepted. Recovery,
         # replay and ordinary chat never consult it.
         self._recipe_reader_enabled = recipe_reader_enabled
+        self._structured_recipes = structured_recipes
         # The tasks of the turns: the only ones aclose() cancels.
         self._turns: set[asyncio.Task] = set()
         self._completion_hooks: list[CompletionHook] = []
@@ -725,7 +727,11 @@ class WebTurnRunner:
         Cancellation is not an error to report: the request is marked interrupted and the
         cancellation goes on."""
         if claim.recipe_repeat is not None:
-            return claim.recipe_repeat.text, False, claim.recipe_repeat.recipes
+            replay = claim.recipe_repeat
+            recipes = replay.recipes
+            if self._structured_recipes and not recipes:
+                recipes = recipes_from_replayed_prose(replay.text)
+            return replay.text, False, recipes
 
         try:
             reply = await asyncio.wait_for(

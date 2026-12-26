@@ -139,6 +139,7 @@ async def _lifespan(app: FastAPI):
                 backend,
                 app.state.clock,
                 recipe_reader_enabled=settings.recipe_reader,
+                structured_recipes=settings.structured_recipes,
             )
         if settings.telegram_bot is not None:
             install_bot_token_redaction()

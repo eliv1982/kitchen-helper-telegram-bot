@@ -49,6 +49,7 @@ from house_helper.core.recipe_requests import (
     RECIPE_INTENT_CLARIFY,
     is_plain_recipe,
     recipe_intent_context,
+    recipes_from_replayed_prose,
     repeat_text_from_history,
 )
 from house_helper.core.recipes import parse_reply, render_parsed_reply
@@ -194,7 +195,8 @@ class StandaloneOpenAIBackend:
     ) -> BackendReply:
         repeated = repeat_text_from_history(messages)
         if repeated is not None:
-            return BackendReply(text=repeated)
+            recipes = recipes_from_replayed_prose(repeated) if self._recipe_protocol else ()
+            return BackendReply(text=repeated, recipes=recipes)
 
         from openai import APIConnectionError, APIError, APITimeoutError, RateLimitError
 
@@ -307,8 +309,8 @@ class StandaloneOpenAIBackend:
             return BackendReply(text=content, usage=usage, truncated=truncated)
 
         # The provider's own answer is parsed before anything is rendered: the blocks
-        # are the only source of the structured recipes, and `text` is built from the
-        # same parse, so a recipe can never be read back out of the rendered text.
+        # are the source of the structured recipes for new answers, and `text` is
+        # built from the same parse.
         parsed = parse_reply(content)
         return BackendReply(
             text=render_parsed_reply(parsed),

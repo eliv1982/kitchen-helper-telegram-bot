@@ -104,7 +104,7 @@ def test_the_shared_prompt_opens_with_the_name_and_carries_the_persona():
         "Ты — Федя, домашний помощник. Сейчас помогаешь с кухней и готовкой. "
         "Всегда отвечай по-русски, без лишних вступлений."
     )
-    assert prompt.count(NAME) == 1
+    assert prompt.count(NAME) == 2  # the opening persona and the answer to an identity question
     assert prompt.count(PERSONA) == 1
     assert prompt.index(NAME) < prompt.index(PERSONA)
     # The obsolete formal-address instruction is gone, not inverted.

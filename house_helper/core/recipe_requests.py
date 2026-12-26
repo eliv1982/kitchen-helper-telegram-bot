@@ -3,6 +3,8 @@
 import re
 from typing import Any
 
+from house_helper.core.recipes import Recipe, validate_recipe
+
 
 _REPEAT = re.compile(
     r"(?:(?:спасибо|благодарю)[\s!.]+)?(?:(?:а )?теперь )?(?:можно |можешь |можете )?"
@@ -28,6 +30,17 @@ _RECIPE_METHOD = re.compile(
     + _HEADING_END,
     re.I | re.M,
 )
+_SERVING_COUNT = r"\d+(?:[ \t]*[–—-][ \t]*\d+)?"
+_SERVINGS = re.compile(rf"\b{_SERVING_COUNT}[ \t]+порци[яиюй]\b", re.I)
+_SERVINGS_LINE = re.compile(
+    rf"(?:на[ \t]+)?(?P<phrase>{_SERVINGS.pattern})|порци[ийя]:[ \t]*{_SERVING_COUNT}", re.I
+)
+_TITLE_SERVINGS = re.compile(rf"[ \t]+\((?:на[ \t]+)?({_SERVINGS.pattern})\)$", re.I)
+_TITLE_MARKUP = re.compile(r"^#{1,6}[ \t]+")
+_INGREDIENT_LINE = re.compile(
+    r"(?:[-*•][ \t]+)?(?P<name>.+?)(?:[ \t]+[–—-][ \t]+|:[ \t]+)(?P<amount>.+)"
+)
+_STEP_LINE = re.compile(r"(?:(?P<number>[1-9]\d*)[.)]|[-*•])[ \t]+(?P<step>.+)")
 _WORDS = re.compile(r"[^\W_]+")
 _SHORT_REFERENCES = re.compile(
     r"(?:\d+|да|нет|давай(?:те)?|эт[аоу]|перв\w*|втор\w*|трет\w*|четверт\w*|"
@@ -95,6 +108,86 @@ def repeat_text_from_history(messages: list[dict[str, Any]]) -> str | None:
                 return RECIPE_REPEAT_UNAVAILABLE
             return text if count == 1 else RECIPE_REPEAT_CLARIFY
     return RECIPE_REPEAT_UNAVAILABLE
+
+
+def _unbold(line: str) -> str:
+    if line.startswith("**") and line.endswith("**") and "**" not in line[2:-2]:
+        return line[2:-2].strip()
+    return line
+
+
+def recipes_from_replayed_prose(text: str) -> tuple[Recipe, ...]:
+    """Structure one eligible replay when its prose explicitly supplies the fields.
+
+    The caller keeps the original text. An ambiguous layout or a missing required
+    field leaves the replay as prose; an unstated serving count uses protocol null.
+    """
+    headings = list(_RECIPE_INGREDIENTS.finditer(text))
+    if len(headings) != 1:
+        return ()
+    heading = headings[0]
+    method = _RECIPE_METHOD.search(text, heading.end())
+    if method is None:
+        return ()
+
+    header_servings = _SERVINGS.search(heading[0])
+    serving_phrases = [header_servings[0]] if header_servings is not None else []
+    title_lines = [line.strip() for line in text[:heading.start()].splitlines() if line.strip()]
+    servings_line = _SERVINGS_LINE.fullmatch(_unbold(title_lines[-1])) if title_lines else None
+    if servings_line is not None:
+        title_lines.pop()
+        serving_phrases.append(servings_line["phrase"] or servings_line[0])
+    if not title_lines:
+        return ()
+    title = _unbold(_TITLE_MARKUP.sub("", title_lines[-1]))
+    title_servings = _TITLE_SERVINGS.search(title)
+    if title_servings is not None:
+        title = title[:title_servings.start()]
+        serving_phrases.append(title_servings[1])
+    if len({phrase.casefold() for phrase in serving_phrases}) > 1:
+        return ()
+    servings = serving_phrases[0] if serving_phrases else None
+    if re.search(r"[.!?…:;]$|^(?:[-*•]|\d+[.)])[ \t]+", title):
+        return ()
+
+    ingredients = []
+    for line in text[heading.end():method.start()].splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        item = _INGREDIENT_LINE.fullmatch(_unbold(line))
+        if item is None:
+            return ()
+        ingredients.append({
+            "name": _unbold(item["name"].strip()),
+            "amount": _unbold(item["amount"].strip()),
+        })
+
+    steps = []
+    blank_line = False
+    method_lines = iter(text[method.end():].splitlines())
+    for line in method_lines:
+        line = line.strip()
+        if not line:
+            blank_line = True
+            continue
+        step = _STEP_LINE.fullmatch(line)
+        if step is None:
+            # A separate paragraph after the list is conversation, kept in the replay text.
+            if steps and blank_line and not any(
+                _STEP_LINE.fullmatch(rest.strip()) for rest in method_lines
+            ):
+                break
+            return ()
+        if step["number"] is not None and step["number"] != str(len(steps) + 1):
+            return ()
+        steps.append(step["step"])
+        blank_line = False
+
+    try:
+        return (validate_recipe(0, title, servings, ingredients, steps),)
+    except ValueError:
+        return ()
 
 
 def recipe_intent_context(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:

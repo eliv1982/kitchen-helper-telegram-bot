@@ -67,8 +67,8 @@ model is asked for nothing structured, answers are rendered exactly as before, l
 text favorites keep working, and stored structured favorites are neither deleted nor
 changed (GET, PATCH and DELETE keep working for them). On, the assistant may add the
 protocol blocks to its answers and the page offers one Save control for each recipe.
-Starting with the wording unchanged is the whole point: the switch only adds a
-formatting addition to the shared prompt and a parser in front of the rendering.
+Exact replays can also carry validated recipe fields from the source prose, while
+keeping the answer text verbatim.
 
 Session continuity (PP-01-A2-3 U-17) is independent key material, never another secret.
 Two settings enable it together:

@@ -68,11 +68,10 @@ class BackendReply:
     the default (False) is what every other one means.
 
     `recipes` are the validated structured recipes of the same answer, in its
-    order. A backend parses the provider's own output before it renders `text`
-    (see StandaloneOpenAIBackend); `text` is always the plain rendering a person
-    may read, with no protocol markers, and the recipes are never extracted from
-    it afterwards. Empty when the backend does not speak the protocol or the
-    answer carried none.
+    order. For new answers a backend parses the provider's output before it
+    renders `text` (see StandaloneOpenAIBackend). An exact replay can reuse the
+    original text and carry validated recipes from the source. `text` is always
+    the plain rendering a person may read, with no protocol markers.
     """
 
     text: str

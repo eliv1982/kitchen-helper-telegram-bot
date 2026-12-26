@@ -18,6 +18,7 @@ from house_helper.core.recipes import Ingredient, Recipe, render_recipe
 from house_helper.persistence.models import Message, MessageRecipe
 from house_helper.web.telegram_chat import HELP
 from tests.chat_support import ScriptedBackend, chat_app
+from tests.telegram_support import MOTHER, save_buttons, telegram_app
 from tests.test_openai_chat import SETTINGS, FakeClient, complete, response
 from tests.test_recipe_context_pp01_a2_1 import _reset, _send, bound_body
 from tests.test_web_structured_recipes import block
@@ -39,6 +40,9 @@ PORRIDGE = Recipe(
     steps=("Промой крупу.", "Вари 40 минут, затем укутай на 10 минут."),
 )
 ORIGINAL = render_recipe(GRATIN) + "\n\nИспользуй только жаропрочную форму."
+PROSE_RECIPE = "Для этого блюда нужна жаропрочная форма.\n\n" + ORIGINAL.replace(
+    GRATIN.servings, "\n" + GRATIN.servings
+)
 OTHER = render_recipe(PORRIDGE)
 CLARIFICATION = "Уточни, пожалуйста, что ты хочешь приготовить?"
 RAW_RECIPE = block({
@@ -141,13 +145,15 @@ async def test_standalone_repeats_the_latest_recipe_verbatim_without_a_provider(
     client = FakeClient()
     backend = StandaloneOpenAIBackend(SETTINGS, client=client, recipe_protocol=protocol)
     history = conversation_with(OTHER, "Как запечь пастернак?") + [
-        {"role": "assistant", "content": ORIGINAL},
+        {"role": "assistant", "content": PROSE_RECIPE},
         {"role": "user", "content": "Для чего фольга?"},
         {"role": "assistant", "content": "Она удерживает влагу."},
         {"role": "user", "content": current},
     ]
 
-    assert await complete(backend, history) == BackendReply(text=ORIGINAL)
+    assert await complete(backend, history) == BackendReply(
+        text=PROSE_RECIPE, recipes=(GRATIN,) if protocol else ()
+    )
     assert client.calls == []
 
 
@@ -169,11 +175,59 @@ async def test_standalone_literal_repeat_requires_one_visible_assistant_recipe(h
 
 
 async def test_standalone_keeps_plain_recipe_formatting_and_headings():
-    source = ORIGINAL.replace("Ингредиенты:", "**Ингредиенты (на 3 порции):**").replace(
-        "Приготовление:", "### Способ приготовления"
+    source = (
+        ORIGINAL.replace("\n3 порции", "")
+        .replace(GRATIN.title, f"### **{GRATIN.title}**")
+        .replace("Ингредиенты:", "**Ингредиенты (на 3 порции):**")
+        .replace("Пастернак — 420 г", "**Пастернак** — **420 г**")
+        .replace("Приготовление:", "### Способ приготовления")
     )
     client = FakeClient()
-    backend = StandaloneOpenAIBackend(SETTINGS, client=client)
+    backend = StandaloneOpenAIBackend(SETTINGS, client=client, recipe_protocol=True)
+    assert await complete(backend, conversation_with(source, "Повтори рецепт.")) == BackendReply(
+        text=source, recipes=(GRATIN,)
+    )
+    assert client.calls == []
+
+
+async def test_prose_replay_uses_null_for_unstated_servings_and_preserves_qualitative_amounts():
+    ingredients = (
+        *GRATIN.ingredients,
+        Ingredient("Перец", "по вкусу"),
+        Ingredient("Вода", "1 стакан"),
+    )
+    recipe = Recipe(0, GRATIN.title, None, ingredients, GRATIN.steps)
+    source = render_recipe(recipe)
+    client = FakeClient()
+    backend = StandaloneOpenAIBackend(SETTINGS, client=client, recipe_protocol=True)
+
+    assert await complete(backend, conversation_with(source, "Рецепт ещё раз?")) == BackendReply(
+        text=source, recipes=(recipe,)
+    )
+    assert client.calls == []
+
+
+async def test_prose_replay_preserves_servings_stated_with_the_title():
+    source = ORIGINAL.replace(f"{GRATIN.title}\n3 порции", f"{GRATIN.title} (на 3 порции)")
+    client = FakeClient()
+    backend = StandaloneOpenAIBackend(SETTINGS, client=client, recipe_protocol=True)
+
+    assert await complete(backend, conversation_with(source, "Рецепт ещё раз?")) == BackendReply(
+        text=source, recipes=(GRATIN,)
+    )
+    assert client.calls == []
+
+
+@pytest.mark.parametrize("source", [
+    ORIGINAL.replace("Пастернак — 420 г", "Пастернак"),
+    ORIGINAL.replace(GRATIN.title + "\n", ""),
+    ORIGINAL.replace("2. Дай", "3. Дай"),
+    ORIGINAL.replace("420 г", "1" * 101),
+])
+async def test_prose_replay_does_not_invent_or_accept_invalid_recipe_fields(source):
+    client = FakeClient()
+    backend = StandaloneOpenAIBackend(SETTINGS, client=client, recipe_protocol=True)
+
     assert await complete(backend, conversation_with(source, "Повтори рецепт.")) == BackendReply(text=source)
     assert client.calls == []
 
@@ -198,11 +252,11 @@ async def test_standalone_leaves_recipe_choices_changes_and_photos_on_the_normal
     assert client.calls[0]["messages"][2]["content"] == ORIGINAL
 
 
-@pytest.mark.parametrize("structured", [False, True])
-async def test_repeat_reuses_the_original_text_and_recipe_through_web_turns(tmp_path, structured):
-    source = BackendReply(text=ORIGINAL, recipes=(GRATIN,) if structured else ())
+@pytest.mark.parametrize(("stored", "enabled"), [(False, False), (False, True), (True, False)])
+async def test_repeat_reuses_the_original_text_and_recipe_through_web_turns(tmp_path, stored, enabled):
+    source = BackendReply(text=PROSE_RECIPE, recipes=(GRATIN,) if stored else ())
     backend = ScriptedBackend(source, "Форма нужна для духовки.", "Пересчитанный рецепт.")
-    async with chat_app(tmp_path, backend) as chat:
+    async with chat_app(tmp_path, backend, structured_recipes=enabled) as chat:
         conversation = await chat.create()
         original = await chat.send(conversation, "Как приготовить гратен?", "original")
         follow_up = await chat.send(conversation, "Зачем нужна форма?", "follow-up")
@@ -213,18 +267,21 @@ async def test_repeat_reuses_the_original_text_and_recipe_through_web_turns(tmp_
         assert backend.calls == 2
         original_answer = original.json()["assistant_message"]
         repeat_answer = repeated.json()["assistant_message"]
-        assert repeat_answer["text"] == original_answer["text"] == ORIGINAL
-        assert repeat_answer.get("recipes") == original_answer.get("recipes")
+        assert repeat_answer["text"] == original_answer["text"] == PROSE_RECIPE
+        summary = [{"position": 0, "title": GRATIN.title}]
+        assert original_answer.get("recipes") == (summary if stored else None)
+        assert repeat_answer.get("recipes") == (summary if stored or enabled else None)
         assert retry.json()["assistant_message"] == repeat_answer
-        if structured:
-            [original_recipe] = chat.rows(
-                MessageRecipe, MessageRecipe.message_id == original_answer["id"]
-            )
+        if stored or enabled:
             [copied_recipe] = chat.rows(
                 MessageRecipe, MessageRecipe.message_id == repeat_answer["id"]
             )
-            for field in ("title", "servings", "ingredients", "steps"):
-                assert getattr(copied_recipe, field) == getattr(original_recipe, field)
+            assert copied_recipe.title == GRATIN.title
+            assert copied_recipe.servings == GRATIN.servings
+            assert copied_recipe.ingredients == [
+                {"name": item.name, "amount": item.amount} for item in GRATIN.ingredients
+            ]
+            assert copied_recipe.steps == list(GRATIN.steps)
 
         adjusted = await chat.send(conversation, "Повтори рецепт на пять порций.", "adjust")
         assert adjusted.json()["assistant_message"]["text"] == "Пересчитанный рецепт."
@@ -279,6 +336,22 @@ async def test_standalone_web_turn_replays_a_stored_structured_recipe(tmp_path):
     assert second["text"].endswith("Подавай теплым.")
     assert second["recipes"] == first["recipes"] == [{"position": 0, "title": GRATIN.title}]
     assert len(client.calls) == 1
+
+
+async def test_linked_telegram_replay_of_prose_has_a_recipe_save_button(tmp_path):
+    backend = ScriptedBackend(PROSE_RECIPE)
+    async with telegram_app(tmp_path, backend, structured_recipes=True) as telegram:
+        await telegram.pair()
+        await telegram.deliver(MOTHER, "Как запечь пастернак?")
+        assert not save_buttons(telegram.bot.sent[-1])
+
+        await telegram.deliver(MOTHER, "Спасибо! Пришли тот же рецепт.")
+        assert telegram.bot.texts(MOTHER)[-1] == PROSE_RECIPE
+        [button] = save_buttons(telegram.bot.sent[-1])
+        [recipe] = telegram.chat.rows(MessageRecipe)
+        assert button["callback_data"] == f"fav:{recipe.message_id}:0"
+        assert recipe.title == GRATIN.title
+        assert backend.calls == 1
 
 
 async def test_bound_repeat_needs_reset_consent_and_copies_only_the_selected_recipe(tmp_path):
@@ -338,18 +411,22 @@ async def test_ambiguous_repeat_asks_which_recipe_and_reader_uses_selected_one(t
     assert backend.calls == 1
 
 
-async def test_provider_gets_the_implemented_identity_and_shopping_list_scope():
+@pytest.mark.parametrize("question", [
+    "Как тебя зовут и с чем ты можешь помочь?",
+    "С кем я говорю? Ты можешь оформить доставку продуктов?",
+])
+async def test_provider_gets_the_implemented_identity_and_shopping_list_scope(question):
     import api_client
 
     client = FakeClient()
     await complete(
         StandaloneOpenAIBackend(SETTINGS, client=client),
-        [{"role": "user", "content": "Расскажи, с чем ты можешь помочь."}],
+        [{"role": "user", "content": question}],
     )
     prompt = client.calls[0]["messages"][0]["content"]
     assert prompt is api_client.SYSTEM_MESSAGE
     assert prompt.startswith("Ты — Федя, домашний помощник.")
-    assert "скажи, что ты ИИ-помощник по кухне" in prompt
+    assert "На вопрос, кто ты, скажи «Я Федя, ИИ-помощник по кухне»." in prompt
     assert "Список покупок составляй только по рецепту. Уточняй это, описывая свои возможности." in prompt
     assert "пользователь может сам сохранить список из рецепта и редактировать его" in prompt
     assert "Заказ продуктов, доставка и подключение к магазинам недоступны" in prompt
