@@ -30,12 +30,12 @@ Not part of the accepted baseline and not implemented: voice/STT/TTS, long-term 
 | **KH-F07** | Ingredient Context Continuity | **P1 — SECOND** | Proposed | KH-F07A (40-message window and prompt rules) implemented in the repository on 2026-11-05; not released or deployed. No persistent ingredient state |
 | **KH-MENU-01A** | Smart Meal Recommendations | **P1** — from real-user feedback (owner-reported) | Implemented; reworked by KH-MENU-01A-FIX-01 after a live smoke test, then by its Codex-FAIL remediation | Shared-prompt correction plus one help disclosure; no new mode, state, table or migration. Baseline `3194b5b` is deployed (owner-reported); FIX-01 and its Codex-FAIL remediation are in the working tree, not released or deployed; OWNER ACCEPT pending |
 | **HH-ALPHA-01** | Long-term Preferences Memory | **P1 — THIRD** | Proposed | Not built; there is no preference table, CRUD or context injection |
-| **KH-F01** | Household Measures and Recipe Unit Conversions | P2 (provisional; owner has not ranked) | Proposed | Not built |
+| **KH-F01** | Household Measures and Recipe Unit Conversions | P2 (provisional; owner has not ranked) | Partially delivered — remaining deferred (KHD-88) | Measurement core (B0/B1) and PP-01-A2-2 personal measures are deployed in Production via PP-01-A2-4; KH-F01-B2 / B2-DYN-01-A product-dependent coefficients and dynamic enrichment and the remaining C/D and B1.2 are deferred, not cancelled. Not all of KH-F01 is complete. |
 | **KH-F02** | Concentration and Dilution Calculations | P2 (provisional; owner has not ranked) | Proposed | Not built |
 | **KH-F03** | Home Preservation and Contextual Household Settings | P2 (provisional; owner has not ranked) | Proposed | Not built |
 | **KH-F04** | Equipment-aware Cooking | P2 (provisional; owner has not ranked) | Proposed | Not built; retains the README meaning |
 | **KH-F05** | Family Recipe Digitization | P2 (provisional; owner has not ranked) | Proposed | Not built; retains the README meaning |
-| **HH-BRAND-01-FIX-02** | Fedya behavioral remediation — architectural investigation | **P1 — release gate** (after VPS maintenance) | Proposed | Investigation only; four areas; **no architecture selected** |
+| **HH-BRAND-01-FIX-02** | Fedya behavioral remediation — final acceptance at `0cab22d` | **P1 — release gate** | Final-accepted; deployed via PP-01-A2-4 | Final candidate `0cab22d` (KHD-86, 2026-12-27): CI #122 PASS; Gate 6 PASS; KHD-50 30/30 PASS; Gate 5 PASS evidence applicable. *[Updated 2026-12-28: deployed to Production as part of the PP-01-A2-4 release (KHD-87) — schema `0015_recipe_context_binding`, Recipe Reader ON since 2026-12-28T03:48:34Z; investigation history preserved below.]* |
 | **KH-SHOP-02** | Standalone shopping lists | Future (sixth in the 2026-11-25 product priority order) | Proposed | Not built; only recipe-based shopping lists exist |
 | **— (unassigned)** | House Helper Feedback | Future | Deferred | Cross-module proposal recorded for later design |
 | **— (unassigned)** | Automotive Assistant | Future | Proposed | Direction only; no identifier, design or scope assigned |
@@ -47,7 +47,7 @@ ID check: `KH-F06`, `KH-F07` and `HH-ALPHA-01` had **no prior use** in this repo
 with **24 PASS / 6 FAIL**. Behavioral acceptance is **FAILED**, production release is **BLOCKED**
 and remediation is **OPEN**. The authoritative record is
 [`HH-BRAND-01-FIX-01_Behavioral_Evaluation_Record.md`](HH-BRAND-01-FIX-01_Behavioral_Evaluation_Record.md);
-the gate is KHD-50 in `docs/DECISIONS.md`.
+the gate is KHD-50 in `docs/DECISIONS.md`. *[Updated 2026-12-27: HH-BRAND-01-FIX-02 is final-accepted at `0cab22d` (KHD-86) — CI #122 PASS, Gate 6 PASS and KHD-50 30/30 PASS; Gate 5 PASS evidence applies; the historical FAILED 24/6 baseline and intermediate results are preserved; Gates 1–4 and 7 remain open and Production is unchanged.]* *[Updated 2026-12-28: `0cab22d` is deployed in Production as part of the PP-01-A2-4 release (KHD-87) — schema `0015_recipe_context_binding`, Recipe Reader ON since 2026-12-28T03:48:34Z, rollback not required; the historical FAILED 24/6 baseline and intermediate results remain preserved; KHD-50 remains in force for every other release; post-activation recipe-bound POST remains unverified. See [`docs/product/PP-01-A2-4_Release_Record.md`](PP-01-A2-4_Release_Record.md).]*
 
 ---
 
@@ -193,6 +193,9 @@ The correction touches `house_helper/core/kitchen_prompt.py`, the Web help entry
 
 **Priority:** P1 — **THIRD**.
 **Status:** Proposed.
+
+*[Updated 2026-12-28 (Kitchen → Garden handoff, KHD-88): deferred, not cancelled and not implemented; no implementation authorized. The handoff pairs KH-PROFILE-02 / HH-ALPHA-01 as long-term preferences and culinary memory with user confirmation, viewing and editing, separating durable preferences from one-off requests, history operations and other modules; the profile measures feature is not the whole personalization system. See "Deferred Kitchen initiatives — Kitchen → Garden handoff (2026-12-28)" below.]*
+
 **Owner-approved direction?** The owner named this as the third post-alpha item; the two-stage scope below is recorded, not designed or implemented.
 
 **Acceptance scope**
@@ -236,6 +239,8 @@ The correction touches `house_helper/core/kitchen_prompt.py`, the Web help entry
 **Priority:** P2 (provisional; the owner has not ranked the P2 items).
 **Status:** Proposed.
 
+*[Updated 2026-12-28 (Kitchen → Garden handoff, KHD-88): the accepted measurement core (B0/B1) and PP-01-A2-2 personal measures are deployed in Production with PP-01-A2-4 and are not to be rewritten; verify usability from the primary user's feedback. KH-F01 is not complete: this entry and the summary above are reconciled to the deployed foundation plus the deferred remainder. The agreed deferred Kitchen product queue order — personal measures → kitchen equipment/utensils → concentrations → home preparations, with general UX, Fedya intelligence and platform ideas as separate lines — is preserved; completion of A2 closed an important part of the first block, not all of KH-F01. This entry remains the backlog home for the deferred KH-F01 remainder — KH-F01-B2 / B2-DYN-01-A product-dependent mass ↔ volume coefficients and dynamic enrichment, and the remaining C/D and B1.2 — preserved, not cancelled, no implementation authorized. See "Deferred Kitchen initiatives — Kitchen → Garden handoff (2026-12-28)" below.]*
+
 **Acceptance scope**
 
 - Support everyday household measures (spoons, cups and similar units) in recipes and conversation.
@@ -255,6 +260,8 @@ The correction touches `house_helper/core/kitchen_prompt.py`, the Web help entry
 **Priority:** P2 (provisional; the owner has not ranked the P2 items).
 **Status:** Proposed.
 
+*[Updated 2026-12-28 (Kitchen → Garden handoff, KHD-88): deferred, not cancelled and not implemented; no implementation authorized. The handoff preserves concentration and permissible-dilution calculations, including vinegar and water, with physical-feasibility and safe-condition checks. See "Deferred Kitchen initiatives — Kitchen → Garden handoff (2026-12-28)" below.]*
+
 **Acceptance scope**
 
 - Support calculations for brines, syrups, marinades and similar preparations where concentration or dilution matters.
@@ -272,6 +279,8 @@ The correction touches `house_helper/core/kitchen_prompt.py`, the Web help entry
 
 **Priority:** P2 (provisional; the owner has not ranked the P2 items).
 **Status:** Proposed.
+
+*[Updated 2026-12-28 (Kitchen → Garden handoff, KHD-88): deferred, not cancelled and not implemented; no implementation authorized. The handoff preserves home preservation (canning, pickling/salting, jam/compotes, freezing, drying, fermentation) and storage; long-term sealed canned goods require verified sources and regimes rather than free LLM improvisation; a later link to the Garden harvest is possible. See "Deferred Kitchen initiatives — Kitchen → Garden handoff (2026-12-28)" below.]*
 
 **Acceptance scope**
 
@@ -292,6 +301,8 @@ The correction touches `house_helper/core/kitchen_prompt.py`, the Web help entry
 **Status:** Proposed.
 **Meaning preserved from the root `README.md`:** **Planned feature.** Appliance onboarding, so that suggestions fit the equipment a household actually has.
 
+*[Updated 2026-12-28 (Kitchen → Garden handoff, KHD-88): deferred, not cancelled and not implemented; no implementation authorized. The handoff preserves separate subject help for cookware and kitchen equipment, including a stand mixer, as a candidate for future development — not an existing built-in Fedya capability, with no repair/diagnostics promises. See "Deferred Kitchen initiatives — Kitchen → Garden handoff (2026-12-28)" below.]*
+
 **Acceptance scope**
 
 - Record the household's available appliances and constraints with user control.
@@ -311,6 +322,8 @@ The correction touches `house_helper/core/kitchen_prompt.py`, the Web help entry
 **Status:** Proposed.
 **Meaning preserved from the root `README.md`:** **Planned feature.** Turning printed or handwritten family recipes into structured recipes, with a human review step before anything is saved.
 
+*[Updated 2026-12-28: not separately listed in the Kitchen → Garden handoff §4 register; its existing ID, priority and Proposed disposition are unchanged and no implementation is authorized.]*
+
 **Acceptance scope**
 
 - Capture a printed or handwritten family recipe (for example, from a photo) into a structured draft.
@@ -327,6 +340,9 @@ The correction touches `house_helper/core/kitchen_prompt.py`, the Web help entry
 ---
 
 ## HH-BRAND-01-FIX-02 — Fedya behavioral remediation (architectural investigation)
+
+**Final status (2026-12-27, KHD-86): FINAL-ACCEPTED at `0cab22dd397116209f8f4ac7b44b70cf6701c305`; deployed to Production 2026-12-28 in PP-01-A2-4 (KHD-87).**
+CI #122 PASS; Gate 6 PASS; KHD-50 behavioral evaluation 30/30 PASS; Gate 5 PASS evidence applicable to the final candidate. Historical investigation results (including the FAILED 24/6 baseline, intermediate diagnostics and the KHD-83 Gate 6 FAIL) remain preserved. See [`docs/architecture/PP-01-A2-4_Gate_6_Final_Acceptance_and_Gate_5_Applicability_Record_2026-12-27.md`](../architecture/PP-01-A2-4_Gate_6_Final_Acceptance_and_Gate_5_Applicability_Record_2026-12-27.md) and the production release record [`docs/product/PP-01-A2-4_Release_Record.md`](PP-01-A2-4_Release_Record.md). The historical investigation description below is preserved unchanged.
 
 **Priority:** P1 — release gate. **Product delivery is the active primary priority; the intelligence
 research stream is paused before AG-03.**
@@ -424,6 +440,8 @@ KHD-49 and in the HH-BRAND-01-FIX-02 investigation area 3.
 
 **Status:** Deferred. Cross-module proposal recorded on 2026-12-26. Implementation requires a separate scoped task and owner authorization.
 
+*[Updated 2026-12-28 (Kitchen → Garden handoff, KHD-88): preserved and deferred, not cancelled and not implemented; no implementation authorized. While awaiting implementation the primary user passes remarks to Lena directly; do not promise automatic notification before it exists. See "Deferred Kitchen initiatives — Kitchen → Garden handoff (2026-12-28)" below.]*
+
 - Let users report a problem or suggest an improvement from any House Helper module. Submit feedback only after the user reviews and confirms it.
 - Use n8n to send the review team a Telegram notification after a confirmed submission.
 - Track submissions from all modules in one central queue with their source module and review status.
@@ -435,12 +453,58 @@ KHD-49 and in the HH-BRAND-01-FIX-02 investigation area 3.
 **Priority:** Future; outside the current scope and outside the Kitchen domain.
 **Status:** Proposed direction only. **No identifier, design, capability, integration or
 implementation is approved.**
+
+*[Updated 2026-12-28 (Kitchen → Garden handoff, KHD-88): Automotive remains deferred; this entry, its unassigned identifier and its Proposed direction-only disposition are unchanged.]*
+
 **Owner-approved direction?** Recorded by the Owner on 2026-11-25 (KHD-51).
 
 Automotive assistance is a possible future product direction for the same assistant identity. It is
 outside the current kitchen-only product boundary and does not enlarge KHD-01. Any work would need
 its own scoped proposal, identifier, design, safety boundary and owner authorization. This entry
 records the direction; it approves nothing and changes no current capability claim.
+
+---
+
+## Deferred Kitchen initiatives — Kitchen → Garden handoff (2026-12-28)
+
+**Authority:** Owner/Teya decision recorded as **KHD-88** on 2026-12-28 from the Owner-supplied Kitchen → Garden handoff (dated 2026-12-28, preserved outside Git). **Documentation and preservation only; no implementation, code, migration, provider call, commit, push or production change is authorized.**
+
+**Disposition:** PP-01-A2-4 is released in Production (`0cab22d`, schema `0015_recipe_context_binding`, Recipe Reader ON). Kitchen continues to operate, collect primary-user feedback and receive only necessary fixes; new Kitchen features are not part of the nearest Garden increment. **Garden is the next development priority** because of seasonal sowing and seedling-preparation deadlines. **Deferred means not cancelled, not implemented and not lost.** Return to Kitchen expansion is decided separately after an agreed minimally useful seasonal Garden result; it is not tied to every future Garden capability. Deferred initiatives receive no automatic authorization.
+
+**Agreed deferred Kitchen product queue order (explicitly preserved):** **personal measures → kitchen equipment/utensils → concentrations → home preparations**. General UX, Fedya intelligence and platform ideas are separate lines. Completion of A2 closed an important part of the first block, but **not all of KH-F01**; during the seasonal Garden period no automatic authorization for these tasks exists.
+
+**Preservation rules:** existing IDs, priorities and dispositions in this backlog are preserved; no duplicate entry is created; no new identifier is assigned. Where the handoff lists a direction that has an existing entry, the mapping below points to that entry. Where no entry exists, the direction is preserved here without creating an active scope. Entries not named in the handoff §4 register keep their existing dispositions unchanged. Untracked KH-F01-B2 drafts are preserved and excluded from any Garden release.
+
+| Handoff §4 direction | Existing backlog entry / reference | Disposition at 2026-12-28 | Return point and preserved boundaries |
+|---|---|---|---|
+| KH-F01: smart measures, B0/B1 and A2-2 | `KH-F01 — Household Measures and Recipe Unit Conversions`; `docs/product/PP-01-A2-2_Implementation_Record.md` | Accepted working foundation and personal measures deployed via PP-01-A2-4; **do not rewrite** | Check usability from the primary user's feedback. This entry remains the home for the deferred KH-F01 remainder below. |
+| KH-F01-B2 / dynamic reference B2-DYN-01-A | No separate backlog entry; untracked drafts `docs/product/KH-F01-B2_Owner_Decisions_Proposed.md`, `docs/product/KH-F01-B2-DYN-01-A_Owner_Decisions_Proposed.md`, `docs/product/KH-F01-B2-DYN-01_Evidence_Feasibility_Dossier_2026-11-14_DRAFT.md` | **Deferred** — verified product-dependent mass ↔ volume coefficients, dictionary expansion and dynamic enrichment are not approved coefficients merely because B2-1/2/3 were researched | Preserve source, applicability conditions, currency, honest precision and no unconfirmed recalculation. See the design memory below. Untracked drafts are preserved and not part of any Garden release. |
+| KH-F01 remaining C/D and B1.2 variants | `KH-F01 — Household Measures and Recipe Unit Conversions` | **Deferred** | Preserve the original B0 → B1 → B2 → C → D chain and reconcile which parts are actually closed with the KH-F01 plan. Do not continue automatically after A2: missing portion recalculation, quantities/steps and presentation follow the original decisions without duplicating the released engine. |
+| Kitchen equipment / utensils | `KH-F04 — Equipment-aware Cooking` | **Deferred** — candidate for future development, not an existing built-in Fedya feature | Separate subject help for cookware and kitchen appliances, including a stand mixer; no repair or diagnostics promises. |
+| KH-F02 "Concentrations" | `KH-F02 — Concentration and Dilution Calculations` | **Deferred** | Concentration and permissible-dilution calculations, including vinegar and water, with physical-feasibility and safe-condition checks. |
+| KH-F03 "Home preservation and storage" | `KH-F03 — Home Preservation and Contextual Household Settings` | **Deferred** | Canning, pickling/salting, jam/compotes, freezing, drying, fermentation and storage; for long-term sealed canned goods, verified sources and regimes rather than free LLM improvisation; later possible link to the Garden harvest. |
+| PP-01 A3 / A4 / A5 | No BACKLOG entry; PP-01 documents (`docs/product/PP-01-A2-1_Scope_Lock_v1.1.md`, `docs/product/PP-01_UX_Product_Specification_v1.0.md`) | **Deferred** — A2/Reader does not complete all of PP-01 | Compact expandable recipe cards, recipe selection, semantic conversation titles; reconcile each phase's scope and open title/reset ideas of PP-01.1A/1D with the documentation. |
+| Cooking Mode and adjacent conveniences | No BACKLOG entry; WP-3 exclusion records (`docs/architecture/PP-01-A2-3_WP-3_Acceptance_Record_2026-12-25.md`) | **Deferred** — excluded from WP-3; not commitments and not implemented | Timers, wake-lock, hands-free/voice, recipe editing and extended cooking scenarios are candidates for future design; separately verify STT/TTS and the state of existing voice APIs. |
+| KH-PROFILE-02 / HH-ALPHA-01 | `HH-ALPHA-01 — Long-term Preferences Memory`; KH-PROFILE-02 has no BACKLOG entry (KH-PROFILE-01 profile was previously released) | **Deferred** | Long-term preferences and culinary memory with confirmation and user view/edit; separate durable preferences from one-off requests, history operations and other modules; verify implementation status against code; the profile-measures feature is not the whole personalization system. |
+| Incremental Intelligence | No BACKLOG entry; `docs/architecture/HH-BRAND-01-FIX-02_Research_Charter_v1.0.md`, `docs/architecture/HH-BRAND-01-FIX-02_Incremental_Delivery_Strategy_v1.0.md` | **Deferred** — research stream paused before AG-03; FIX-02 is a real reliability result but not completion of the program | Preserve the I-01 Reliable → I-02 Grounded → I-03 Action → I-04 Adaptive sequence with separate Product Delivery and Intelligence Research streams; charter and strategy preserved. |
+| Engineering Retrospective / Release Strategy Review | No BACKLOG entry; references in `docs/product/HH-REL-01_Release_Record.md` and `docs/product/HH-OPS-01_WP-5A_Interim_Closure_Record.md` | **Deferred** — ER-01–ER-10 principles, proposed RS-OD-01/02/03 and Engineering Playbook proposals are preserved **without normative status** | Merging or changing gates requires a separate decision. For the nearest Garden prefer a vertical minimally useful increment, not a large all-at-once release. |
+| General House Helper Feedback | `House Helper Feedback` (this backlog) | **Deferred**, cross-module proposal recorded 2026-12-26 | User reports a problem or wish; Fedya clarifies, shows the outgoing text and asks for explicit confirmation; submission storage, n8n Telegram notification and centralized tracking; minimum personal data, do not send chat history automatically; only confirmed feedback; do not promise automatic notification until implemented. While awaiting implementation, the primary user passes remarks to Lena directly. |
+| Automotive | `Future direction — Automotive Assistant (identifier not assigned)` (this backlog) | **Deferred** — direction only; identifier unassigned; unchanged | No identifier, design, capability, integration or implementation is approved. |
+
+### KH-F01-B2-DYN-01-A design memory — preserved, not a new acceptance
+
+Recovered decisions and constraints preserved from prior discussions (not a new acceptance and not implementation authorization):
+
+- **D11 Owner approved:** lookup by normalized ingredient name with a privacy gate, not only a seed list; the main answer is returned immediately in source units; enrichment is asynchronous and does not block the response; confirmed coefficients are stored, unconfirmed coefficients are not used; n8n must not affect serving.
+- **Architecture B2-DYN-01-A earlier received FAIL; corrections C1–C5 are required before any return:** open discovery, new Web/Telegram recipe contract, applicability, expiry/revocation, lease recovery/fencing. Other proposals D1–D10 are not accepted merely from earlier drafts.
+- Preserve sources and applicability conditions of coefficients; equal measure names may have different volumes; heaped and level measures must not be mixed; an entry in the confirmed directory must never be expanded automatically with an invented coefficient.
+- Last known **untracked** working drafts: `docs/product/KH-F01-B2-DYN-01-A_Owner_Decisions_Proposed.md`, `docs/product/KH-F01-B2-DYN-01_Evidence_Feasibility_Dossier_2026-11-14_DRAFT.md`, `docs/product/KH-F01-B2_Owner_Decisions_Proposed.md`. Earlier reports also mention architecture/technical contracts, reference-registry drafts and a reference-data baseline; verify their current paths and status against Git/local drafts. Do not delete or recreate them from memory; do not include them in a Garden release.
+
+### Module boundary and return rule
+
+- House Helper is the product; Kitchen and Garden are modules; Fedya is one assistant character; the interface is Russian; user data remains isolated per user. **Do not transfer culinary context into Garden or Garden context into Kitchen without an explicit product decision.**
+- Before returning to a deferred Kitchen item: reconcile this register with `docs/product/BACKLOG.md`, `docs/STATUS.md`, `docs/DECISIONS.md`, the applicable frozen specifications and actual primary-user feedback. For the selected item, run a small current read-only preflight, agree scope and acceptance criteria, then implement. Do not reopen all old findings without a reproducible cause; do not confuse product ideas with live defects.
+- **Garden start:** `HOUSE_HELPER_GARDEN_USER_DISCOVERY_2026-12-19.md` (Owner-supplied, outside Git) records needs and proposed priorities; it is **not** an approved MVP or technical contract. The next working step is to formulate the Garden MVP-1 product scope and acceptance criteria (January seed audit and sowing-planning increment) for Owner approval, then inventory shared House Helper components for reuse (auth/identity, data isolation, UI, storage, photo/AI interfaces, operations) and separately design the Garden data model and module entry. No implementation, migration, schema or production deployment without approval.
 
 ---
 
