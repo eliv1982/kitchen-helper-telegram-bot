@@ -49,6 +49,15 @@ public and static -- it holds nothing of anyone's, and every byte of user data i
 comes from the /auth and /api routes it calls with the visitor's own cookie -- and it
 draws only the ways of signing in that are configured (it reads which are running from
 the services above, never from a request).
+
+The Garden foundation (GF-02 / GF-03, garden.py) is a route of its own, `GET /garden`,
+gated by its independent switch HOUSE_HELPER_GARDEN_ENABLED (default off). Off, it
+answers 404 and the Kitchen shell draws no Garden entry. On, a signed-out visitor is
+sent to the existing sign-in flow ("/"), and an authenticated session gets the Russian
+Garden shell titled «Сад и огород», which loads no Kitchen script. The optional
+Garden-owned provider adapter is injected through `garden_provider`; the foundation
+calls nothing on it, ships no live adapter and makes no provider request or Telegram
+mirror.
 """
 
 import logging
@@ -61,6 +70,7 @@ from fastapi import FastAPI
 
 from house_helper.core.backend import ChatBackend
 from house_helper.core.openai_chat import StandaloneOpenAIBackend
+from house_helper.garden import GardenProvider
 from house_helper.persistence.base import utcnow
 from house_helper.persistence.database import APPLICATION_NAME, create_db_engine
 from house_helper.web import (
@@ -68,6 +78,7 @@ from house_helper.web import (
     chat_api,
     email_auth,
     favorites_api,
+    garden,
     health,
     invite_auth,
     profile_api,
@@ -162,11 +173,12 @@ async def _lifespan(app: FastAPI):
         # The backend name only: never the URL, which may hold a password.
         logger.info(
             "Web application started (database backend: %s, Telegram login: %s, "
-            "email login: %s, Telegram bot: %s, assistant: %s)",
+            "email login: %s, Telegram bot: %s, Garden: %s, assistant: %s)",
             settings.database_backend,
             "on" if settings.auth is not None else "off",
             "on" if settings.email is not None else "off",
             "on" if settings.telegram_bot is not None else "off",
+            "on" if settings.garden_enabled else "off",
             "on" if backend is not None else "off",
         )
         yield
@@ -202,6 +214,7 @@ def create_app(
     email_sender: Optional[EmailSender] = None,
     chat_backend: Optional[ChatBackend] = None,
     bot_transport: Optional[httpx.AsyncBaseTransport] = None,
+    garden_provider: Optional[GardenProvider] = None,
 ) -> FastAPI:
     """A new application. `settings` defaults to the process environment.
 
@@ -209,13 +222,15 @@ def create_app(
     pages (/docs, /redoc, /openapi.json) are off: they are routes nobody asked
     for.
 
-    `provider_transport`, `clock`, `email_sender`, `chat_backend` and `bot_transport` are seams for
-    tests: the transport stands in for the network to Telegram (None: the real one),
-    the clock is the "now" of every expiry (sessions, logins, links, ID token claims,
-    chat leases and timestamps), the sender stands in for the mail server (None: SMTP,
-    as configured), and the backend answers chat messages instead of OpenAI (None: the
-    one the settings describe, or none at all), and the bot transport stands in for the
-    network to the Telegram Bot API (None: the real one).
+    `provider_transport`, `clock`, `email_sender`, `chat_backend`, `bot_transport` and
+    `garden_provider` are seams for tests: the transport stands in for the network to
+    Telegram (None: the real one), the clock is the "now" of every expiry (sessions,
+    logins, links, ID token claims, chat leases and timestamps), the sender stands in
+    for the mail server (None: SMTP, as configured), the backend answers chat messages
+    instead of OpenAI (None: the one the settings describe, or none at all), the bot
+    transport stands in for the network to the Telegram Bot API (None: the real one),
+    and `garden_provider` is the Garden-owned provider adapter (None: none configured;
+    the Garden foundation never calls it).
     """
     app = FastAPI(
         title="House Helper",
@@ -230,6 +245,7 @@ def create_app(
     app.state.email_sender = email_sender
     app.state.chat_backend = chat_backend
     app.state.bot_transport = bot_transport
+    app.state.garden_provider = garden_provider
     app.state.auth = None
     app.state.email = None
     app.state.chat = None
@@ -243,5 +259,6 @@ def create_app(
     app.include_router(profile_api.router)
     app.include_router(shopping_api.router)
     app.include_router(telegram_api.router)
+    app.include_router(garden.router)
     app.include_router(ui.router)
     return app

@@ -53,6 +53,10 @@ ASSETS: dict[str, str] = {
     "reader.js": "text/javascript; charset=utf-8",
     "chat-logic.js": "text/javascript; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
+    # GF-02 / GF-03: loaded only in the Kitchen shell when the Garden switch is on. It
+    # guards the navigation to /garden and performs no API mutation or recovery-storage
+    # access, so it is outside the Kitchen paired-asset generation set (JS_ASSETS).
+    "garden-nav.js": "text/javascript; charset=utf-8",
     "icon.svg": "image/svg+xml",
     "fedya-full.webp": "image/webp",
     "fedya-portrait.webp": "image/webp",
@@ -243,7 +247,7 @@ _SHELL = f"""\
           <p id="telegram-privacy" class="hint"></p>
         </details>
       </section>
-      <button id="profile-open" class="btn btn-secondary btn-block profile-open" type="button"
+@GARDEN_LINK@      <button id="profile-open" class="btn btn-secondary btn-block profile-open" type="button"
               aria-pressed="false" aria-controls="profile">Профиль</button>
     </nav>
     <div id="backdrop" class="backdrop" hidden></div>
@@ -338,24 +342,30 @@ _SHELL = f"""\
 <script src="/static/storage.js?v=@ASSET_GENERATION@"></script>
 @READER_SCRIPT@<script src="/static/chat-logic.js?v=@ASSET_GENERATION@"></script>
 <script src="/static/app.js?v=@ASSET_GENERATION@"></script>
-</body>
+@GARDEN_SCRIPT@</body>
 </html>
 """
 
 
-def render_shell(
+# GF-02 / GF-03: the Garden entry is drawn only when the server's Garden switch is on.
+# _render_shell keeps the public render_shell() signature unchanged and its output for
+# the default (Garden off) byte-for-byte as before.
+_GARDEN_LINK = (
+    '      <a id="garden-link" class="btn btn-secondary btn-block garden-link" '
+    'href="/garden">Сад и огород</a>\n'
+)
+_GARDEN_SCRIPT = '<script src="/static/garden-nav.js"></script>\n'
+
+
+def _render_shell(
     *,
     telegram: bool,
     email: bool,
     max_length: int = MAX_INPUT_LENGTH,
     structured_recipes: bool = False,
     recipe_reader: bool = False,
+    garden: bool = False,
 ) -> str:
-    """The shell for a deployment with these ways of signing in. The flags are the only
-    thing that varies; each draws its own markup, or nothing. `structured_recipes` tells
-    the page whether to offer the per-recipe Save controls; `recipe_reader` tells it
-    whether the durable recipe context (PP-01-A2) is available. Both are public feature
-    flags (no user data), and every gate on what the server accepts is the server's."""
     if telegram and email:
         login = _TELEGRAM + _DIVIDER + _EMAIL
     elif telegram:
@@ -376,8 +386,54 @@ def render_shell(
         .replace("@MAX_LENGTH@", html.escape(str(int(max_length)), quote=True))
         .replace("@STRUCTURED_RECIPES_FLAG@", "1" if structured_recipes else "0")
         .replace("@RECIPE_READER_FLAG@", "1" if recipe_reader else "0")
+        .replace("@GARDEN_LINK@", _GARDEN_LINK if garden else "")
+        .replace("@GARDEN_SCRIPT@", _GARDEN_SCRIPT if garden else "")
         .replace("@ASSET_GENERATION@", asset_generation())
         .replace("@LOGIN@", login)
+    )
+
+
+def render_shell(
+    *,
+    telegram: bool,
+    email: bool,
+    max_length: int = MAX_INPUT_LENGTH,
+    structured_recipes: bool = False,
+    recipe_reader: bool = False,
+) -> str:
+    """The shell for a deployment with these ways of signing in. The flags are the only
+    thing that varies; each draws its own markup, or nothing. `structured_recipes` tells
+    the page whether to offer the per-recipe Save controls; `recipe_reader` tells it
+    whether the durable recipe context (PP-01-A2) is available. Both are public feature
+    flags (no user data), and every gate on what the server accepts is the server's."""
+    return _render_shell(
+        telegram=telegram,
+        email=email,
+        max_length=max_length,
+        structured_recipes=structured_recipes,
+        recipe_reader=recipe_reader,
+        garden=False,
+    )
+
+
+def render_kitchen_shell(
+    *,
+    telegram: bool,
+    email: bool,
+    max_length: int = MAX_INPUT_LENGTH,
+    structured_recipes: bool = False,
+    recipe_reader: bool = False,
+    garden: bool = False,
+) -> str:
+    """The shell the Kitchen route serves: render_shell's markup, plus the Garden entry
+    and its navigation guard only when the Garden switch (GF-02 / GF-03) is on."""
+    return _render_shell(
+        telegram=telegram,
+        email=email,
+        max_length=max_length,
+        structured_recipes=structured_recipes,
+        recipe_reader=recipe_reader,
+        garden=garden,
     )
 
 
@@ -393,11 +449,12 @@ def _login_methods(request: Request) -> tuple[bool, bool]:
 def page(request: Request) -> Response:
     telegram, email = _login_methods(request)
     return Response(
-        render_shell(
+        render_kitchen_shell(
             telegram=telegram,
             email=email,
             structured_recipes=request.app.state.settings.structured_recipes,
             recipe_reader=request.app.state.settings.recipe_reader,
+            garden=request.app.state.settings.garden_enabled,
         ),
         media_type="text/html",
         headers=PAGE_HEADERS,

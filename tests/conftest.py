@@ -64,6 +64,7 @@ for _name in (
     "HOUSE_HELPER_EMAIL_FROM",
     "HOUSE_HELPER_SESSION_CONTINUITY_KEY_ID",
     "HOUSE_HELPER_SESSION_CONTINUITY_KEY",
+    "HOUSE_HELPER_GARDEN_ENABLED",
 ):
     os.environ.pop(_name, None)
 

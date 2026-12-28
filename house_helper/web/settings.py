@@ -90,6 +90,17 @@ Off, the server refuses a *new* recipe-bound request; ordinary chat, structured 
 generation and the retry, recovery and replay of already accepted bound requests keep
 working. Disabling it never clears or rebinds an accepted request.
 
+The Garden module foundation (GF-02 / GF-03) is its own switch, independent of the
+Kitchen flags and off unless it is set:
+
+  HOUSE_HELPER_GARDEN_ENABLED       1/true/on/yes enable it; 0/false/off/no, unset, empty
+                                    or anything else keep it off.
+
+Unlike the Kitchen feature switches above, a malformed value does not refuse startup:
+it fails closed to off, so the Garden entry is hidden and /garden answers 404. Enabling
+it makes the Garden shell reachable for an authenticated session; it adds no Garden
+business logic, persistence, provider calls or Telegram mirroring.
+
 The public URL is configuration, never read from a request: the redirect URI the
 provider is given, the address in a mailed link, the Origin accepted on logout and
 the cookie attributes all derive from it, so a forged Host header changes none of
@@ -149,6 +160,7 @@ TELEGRAM_BOT_TOKEN_ENV = "HOUSE_HELPER_TELEGRAM_BOT_TOKEN"
 TELEGRAM_BOT_USERNAME_ENV = "HOUSE_HELPER_TELEGRAM_BOT_USERNAME"
 STRUCTURED_RECIPES_ENV = "HOUSE_HELPER_STRUCTURED_RECIPES"
 RECIPE_READER_ENV = "HOUSE_HELPER_RECIPE_READER"
+GARDEN_ENABLED_ENV = "HOUSE_HELPER_GARDEN_ENABLED"
 
 TELEGRAM_CALLBACK_PATH = "/auth/telegram/callback"
 
@@ -435,6 +447,9 @@ class WebSettings:
     # PP-01-A2-3 U-17: independent session-continuity key material. None means the
     # continuity form is unavailable; a configured key is validated on construction.
     session_continuity: Optional[ContinuityKey] = None
+    # GF-02 / GF-03: the Garden foundation's own switch. Off by default, independent of
+    # the Kitchen feature flags; a malformed environment value fails closed to False.
+    garden_enabled: bool = False
 
     @property
     def session(self) -> Optional[SessionSettings]:
@@ -629,6 +644,16 @@ def load_recipe_reader(env: Optional[Mapping[str, str]] = None) -> bool:
     )
 
 
+def load_garden_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    """The GF-02 / GF-03 Garden switch from `env` (os.environ by default). Only the
+    documented true words enable it; unset, empty, false words and every malformed value
+    keep it off (fail closed, no startup refusal, and the value is never logged)."""
+    source = os.environ if env is None else env
+    raw = source.get(GARDEN_ENABLED_ENV)
+    value = "" if raw is None else raw.strip().lower()
+    return value in _TRUE_VALUES
+
+
 def load_session_continuity(
     env: Optional[Mapping[str, str]] = None,
 ) -> Optional[ContinuityKey]:
@@ -665,4 +690,5 @@ def load_web_settings(env: Optional[Mapping[str, str]] = None) -> WebSettings:
         structured_recipes=load_structured_recipes(source),
         recipe_reader=load_recipe_reader(source),
         session_continuity=load_session_continuity(source),
+        garden_enabled=load_garden_enabled(source),
     )

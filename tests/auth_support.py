@@ -442,6 +442,8 @@ async def auth_app(
     structured_recipes: bool = False,
     recipe_reader: bool = False,
     continuity: Optional[Any] = None,
+    garden_enabled: bool = False,
+    garden_provider: Optional[Any] = None,
     **options: Any,
 ):
     """The application with Telegram login on, started, and a client for it.
@@ -476,11 +478,13 @@ async def auth_app(
             structured_recipes=structured_recipes,
             recipe_reader=recipe_reader,
             session_continuity=continuity,
+            garden_enabled=garden_enabled,
         ),
         provider_transport=telegram.transport(),
         clock=clock,
         chat_backend=chat_backend,
         bot_transport=bot_transport,
+        garden_provider=garden_provider,
     )
     if configure is not None:
         configure(app)

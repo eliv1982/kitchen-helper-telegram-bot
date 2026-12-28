@@ -2034,6 +2034,43 @@ html[data-text-size="large"] .app.reader-open .chat-head .chat-title {
   gap: 0.4rem;
 }
 
+/* --- the Garden shell and its Kitchen entry (GF-02 / GF-03) --------------------------- */
+
+/* The entry point sits at the foot of the Kitchen side column, under the panels and the
+   Telegram account, beside the profile (which stays the last control). It is drawn only
+   when the Garden switch is on. */
+.garden-link {
+  flex: none;
+  margin-top: 0.75rem;
+}
+
+.garden-page {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.garden-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+
+.garden-card {
+  width: 100%;
+  max-width: 34rem;
+  margin: 0 auto;
+}
+
+.garden-card .lead,
+.garden-card .notice,
+.garden-card .hint {
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 52rem) {
   /* Accepted mobile/tablet drawer layout: full-pane reading column, 1rem side gutters. */
   :root {
