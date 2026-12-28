@@ -108,8 +108,9 @@ def test_unset_false_and_malformed_values_fail_closed_without_refusing_startup(v
     assert load_web_settings(env).garden_enabled is False
 
 
-def test_garden_is_off_by_default_and_independent_of_the_kitchen_flags():
-    assert WebSettings(database_url="sqlite:///garden.db").garden_enabled is False
+def test_garden_is_off_by_default_and_independent_of_the_kitchen_flags(tmp_path, database_backend):
+    database = database_backend.new_database(schema="empty", tmp_path=tmp_path)
+    assert WebSettings(database_url=database.url_text).garden_enabled is False
     assert load_web_settings({}).garden_enabled is False
 
     garden_only = load_web_settings({GARDEN_ENABLED_ENV: "1"})
