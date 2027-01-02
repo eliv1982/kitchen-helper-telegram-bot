@@ -1,0 +1,1663 @@
+{
+  "catalog": "Garden G1.1 RG-1 PostgreSQL 16 vectors (RG1-41, R2)",
+  "database": "garden_vectors_rg1",
+  "server_version": "16.15",
+  "bytea_output": "hex",
+  "psycopg_version": "3.3.6",
+  "sqlalchemy_version": "2.0.54",
+  "schema_sql": "-- Garden G1.1 RG-1 — PostgreSQL 16 vector test schema.\n-- Isolated throwaway database only.  Mirrors Contract §3.1–§3.2; does NOT\n-- represent an implementation migration (0016 is prospective).\n--\n-- `users` and `vec_t` are minimal test fixtures outside the two Garden tables.\n-- `vec_t` exists solely for the client-side psycopg NUL bind vector P01.\n\nCREATE TABLE users (\n    id uuid PRIMARY KEY\n);\n\nCREATE TABLE garden_seed_batches (\n    id uuid NOT NULL,\n    user_id uuid NOT NULL,\n    culture varchar(100) NOT NULL,\n    culture_search text NOT NULL,\n    variety varchar(100),\n    variety_search text,\n    remaining_kind varchar(16) NOT NULL,\n    remaining_count integer,\n    remaining_fraction varchar(24),\n    remaining_qualifier varchar(16),\n    expiry_precision varchar(8) NOT NULL,\n    expiry_year smallint,\n    expiry_month smallint,\n    expiry_day smallint,\n    manufacturer varchar(120),\n    origin varchar(16) NOT NULL DEFAULT 'unknown',\n    collected_year smallint,\n    sowing_period varchar(300),\n    growing_features varchar(2000),\n    plant_height varchar(100),\n    package_instructions varchar(2000),\n    notes varchar(4000),\n    last_reviewed_at timestamptz,\n    version integer NOT NULL DEFAULT 1,\n    created_at timestamptz NOT NULL,\n    updated_at timestamptz NOT NULL,\n    CONSTRAINT pk_garden_seed_batches PRIMARY KEY (id),\n    CONSTRAINT fk_garden_seed_batches_user FOREIGN KEY (user_id)\n        REFERENCES users (id) ON DELETE CASCADE,\n    CONSTRAINT uq_garden_seed_batches_user_id_id UNIQUE (user_id, id),\n    CONSTRAINT ck_garden_seed_batches_remaining_kind CHECK (\n        remaining_kind IN ('zero','exact','fraction','qualitative','unknown')\n    ),\n    CONSTRAINT ck_garden_seed_batches_remaining_shape CHECK (\n        (remaining_kind = 'zero' AND remaining_count IS NULL\n            AND remaining_fraction IS NULL AND remaining_qualifier IS NULL)\n        OR (remaining_kind = 'unknown' AND remaining_count IS NULL\n            AND remaining_fraction IS NULL AND remaining_qualifier IS NULL)\n        OR (remaining_kind = 'exact' AND remaining_count IS NOT NULL\n            AND remaining_count BETWEEN 1 AND 1000000\n            AND remaining_fraction IS NULL AND remaining_qualifier IS NULL)\n        OR (remaining_kind = 'fraction' AND remaining_count IS NULL\n            AND remaining_fraction IS NOT NULL\n            AND remaining_fraction IN ('full','almost_full','three_quarters',\n                'half','quarter','less_than_quarter')\n            AND remaining_qualifier IS NULL)\n        OR (remaining_kind = 'qualitative' AND remaining_count IS NULL\n            AND remaining_fraction IS NULL\n            AND remaining_qualifier IS NOT NULL\n            AND remaining_qualifier IN ('many','medium','little'))\n    ),\n    CONSTRAINT ck_garden_seed_batches_expiry_precision CHECK (\n        expiry_precision IN ('unknown','year','month','day')\n    ),\n    CONSTRAINT ck_garden_seed_batches_expiry_shape CHECK (\n        (expiry_precision = 'unknown' AND expiry_year IS NULL\n            AND expiry_month IS NULL AND expiry_day IS NULL)\n        OR (expiry_precision = 'year' AND expiry_year IS NOT NULL\n            AND expiry_year BETWEEN 1900 AND 2100\n            AND expiry_month IS NULL AND expiry_day IS NULL)\n        OR (expiry_precision = 'month' AND expiry_year IS NOT NULL\n            AND expiry_year BETWEEN 1900 AND 2100\n            AND expiry_month IS NOT NULL\n            AND expiry_month BETWEEN 1 AND 12 AND expiry_day IS NULL)\n        OR (expiry_precision = 'day' AND expiry_year IS NOT NULL\n            AND expiry_year BETWEEN 1900 AND 2100\n            AND expiry_month IS NOT NULL\n            AND expiry_month BETWEEN 1 AND 12\n            AND expiry_day IS NOT NULL AND expiry_day BETWEEN 1 AND 31\n            AND expiry_day <= CASE expiry_month\n                WHEN 2 THEN CASE\n                    WHEN (expiry_year % 4 = 0\n                          AND (expiry_year % 100 <> 0 OR expiry_year % 400 = 0))\n                    THEN 29 ELSE 28 END\n                WHEN 4 THEN 30 WHEN 6 THEN 30 WHEN 9 THEN 30 WHEN 11 THEN 30\n                ELSE 31 END)\n    ),\n    CONSTRAINT ck_garden_seed_batches_origin CHECK (\n        origin IN ('purchased','self_collected','unknown')\n    ),\n    CONSTRAINT ck_garden_seed_batches_collected_year CHECK (\n        collected_year IS NULL\n        OR (origin = 'self_collected' AND collected_year BETWEEN 1900 AND 2100)\n    ),\n    CONSTRAINT ck_garden_seed_batches_version CHECK (\n        version BETWEEN 1 AND 2147483647\n    ),\n    -- Text constraints SC-DB-02 (names are fixture-local; the Contract does\n    -- not assign individual names to these length checks).\n    CONSTRAINT ck_garden_seed_batches_culture CHECK (\n        culture IS NOT NULL AND length(culture) BETWEEN 1 AND 100\n    ),\n    CONSTRAINT ck_garden_seed_batches_variety CHECK (\n        variety IS NULL OR length(variety) BETWEEN 1 AND 100\n    ),\n    CONSTRAINT ck_garden_seed_batches_manufacturer CHECK (\n        manufacturer IS NULL OR length(manufacturer) BETWEEN 1 AND 120\n    ),\n    CONSTRAINT ck_garden_seed_batches_sowing_period CHECK (\n        sowing_period IS NULL OR length(sowing_period) BETWEEN 1 AND 300\n    ),\n    CONSTRAINT ck_garden_seed_batches_growing_features CHECK (\n        growing_features IS NULL OR length(growing_features) BETWEEN 1 AND 2000\n    ),\n    CONSTRAINT ck_garden_seed_batches_plant_height CHECK (\n        plant_height IS NULL OR length(plant_height) BETWEEN 1 AND 100\n    ),\n    CONSTRAINT ck_garden_seed_batches_package_instructions CHECK (\n        package_instructions IS NULL\n        OR length(package_instructions) BETWEEN 1 AND 2000\n    ),\n    CONSTRAINT ck_garden_seed_batches_notes CHECK (\n        notes IS NULL OR length(notes) BETWEEN 1 AND 4000\n    ),\n    CONSTRAINT ck_garden_seed_batches_culture_search CHECK (\n        culture_search IS NOT NULL AND length(culture_search) >= 1\n    ),\n    CONSTRAINT ck_garden_seed_batches_variety_search CHECK (\n        (variety IS NULL AND variety_search IS NULL)\n        OR (variety IS NOT NULL AND variety_search IS NOT NULL\n            AND length(variety_search) >= 1)\n    )\n);\n\nCREATE INDEX ix_garden_seed_batches_user_created_id\n    ON garden_seed_batches (user_id, created_at, id);\n\nCREATE TABLE garden_seed_batch_requests (\n    id uuid NOT NULL,\n    user_id uuid NOT NULL,\n    idempotency_key varchar(128) NOT NULL,\n    request_fingerprint varchar(64) NOT NULL,\n    batch_id uuid,\n    created_at timestamptz NOT NULL,\n    CONSTRAINT pk_garden_seed_batch_requests PRIMARY KEY (id),\n    CONSTRAINT fk_garden_seed_batch_requests_user FOREIGN KEY (user_id)\n        REFERENCES users (id) ON DELETE CASCADE,\n    CONSTRAINT uq_garden_seed_batch_requests_user_key\n        UNIQUE (user_id, idempotency_key),\n    CONSTRAINT fk_garden_seed_batch_requests_batch FOREIGN KEY (user_id, batch_id)\n        REFERENCES garden_seed_batches (user_id, id) ON DELETE NO ACTION,\n    CONSTRAINT ck_garden_seed_batch_requests_key_length CHECK (\n        idempotency_key IS NOT NULL AND length(idempotency_key) BETWEEN 1 AND 128\n    ),\n    CONSTRAINT ck_garden_seed_batch_requests_key_chars CHECK (\n        idempotency_key ~ '^[!-~]{1,128}$'\n    ),\n    CONSTRAINT ck_garden_seed_batch_requests_fingerprint_length CHECK (\n        request_fingerprint IS NOT NULL AND length(request_fingerprint) = 64\n    ),\n    CONSTRAINT ck_garden_seed_batch_requests_fingerprint_chars CHECK (\n        request_fingerprint ~ '^[0-9a-f]{64}$'\n    )\n);\n\nCREATE INDEX ix_garden_seed_batch_requests_batch_id\n    ON garden_seed_batch_requests (batch_id);\n\n-- Test helper only (P01): plain text target for client-side NUL bind.\nCREATE TABLE vec_t (\n    notes text\n);\n",
+  "fixtures_sql": "-- Fixed canonical fixtures for the RG-1 PostgreSQL vector catalog.\n-- UUIDs are fixed so every vector has an exactly reproducible statement.\nINSERT INTO users (id) VALUES\n    ('10000000-0000-4000-8000-000000000001'),\n    ('10000000-0000-4000-8000-000000000002');\n\n-- Base batch B1 (user U1): valid row, notes 'base', version 1.\nINSERT INTO garden_seed_batches (\n    id, user_id, culture, culture_search, remaining_kind, remaining_fraction,\n    expiry_precision, expiry_year, expiry_month, origin, notes,\n    version, created_at, updated_at\n) VALUES (\n    '20000000-0000-4000-8000-000000000001',\n    '10000000-0000-4000-8000-000000000001',\n    'Томат', 'томат', 'fraction', 'half',\n    'month', 2027, 5, 'unknown', 'base',\n    1, '2027-01-01T10:00:00Z', '2027-01-01T10:00:00Z'\n);\n",
+  "commands": [
+    "docker run --rm -d --name garden-rg1-vectors -e POSTGRES_PASSWORD=throwaway -e POSTGRES_DB=garden_vectors_rg1 -p 127.0.0.1::5432 postgres:16-alpine",
+    "wait for pg_isready; PORT=$(docker port garden-rg1-vectors 5432/tcp | sed 's/.*://')",
+    "GARDEN_VECTORS_CONFIRM_ISOLATED=1 GARDEN_VECTOR_DSN=\"postgresql://postgres:throwaway@127.0.0.1:${PORT}/garden_vectors_rg1\" .venv/Scripts/python.exe reference_models/garden_g1_1_rg1/vectors/run_vectors.py",
+    "python reference_models/garden_g1_1_rg1/vectors/make_catalog_md.py",
+    "docker stop garden-rg1-vectors"
+  ],
+  "results": [
+    {
+      "id": "V01",
+      "desc": "инт. день 0",
+      "sql": "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2027, expiry_month=2, expiry_day=0 WHERE id='20000000-0000-4000-8000-000000000001';",
+      "operand_type": "инт. день 0",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "diag_message": "new row for relation \"garden_seed_batches\" violates check constraint \"ck_garden_seed_batches_expiry_shape\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V02",
+      "desc": "int день -1",
+      "sql": "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2027, expiry_month=2, expiry_day=-1 WHERE id='20000000-0000-4000-8000-000000000001';",
+      "operand_type": "int день -1",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "diag_message": "new row for relation \"garden_seed_batches\" violates check constraint \"ck_garden_seed_batches_expiry_shape\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V03",
+      "desc": "int month=1 day=32",
+      "sql": "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2027, expiry_month=1, expiry_day=32 WHERE id='20000000-0000-4000-8000-000000000001';",
+      "operand_type": "int month=1 day=32",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "diag_message": "new row for relation \"garden_seed_batches\" violates check constraint \"ck_garden_seed_batches_expiry_shape\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V04",
+      "desc": "int 30.02.2027",
+      "sql": "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2027, expiry_month=2, expiry_day=30 WHERE id='20000000-0000-4000-8000-000000000001';",
+      "operand_type": "int 30.02.2027",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "diag_message": "new row for relation \"garden_seed_batches\" violates check constraint \"ck_garden_seed_batches_expiry_shape\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V05",
+      "desc": "int 29.02.2027 non-leap",
+      "sql": "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2027, expiry_month=2, expiry_day=29 WHERE id='20000000-0000-4000-8000-000000000001';",
+      "operand_type": "int 29.02.2027 non-leap",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "diag_message": "new row for relation \"garden_seed_batches\" violates check constraint \"ck_garden_seed_batches_expiry_shape\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V06",
+      "desc": "int 29.02.1900 century non-leap",
+      "sql": "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=1900, expiry_month=2, expiry_day=29 WHERE id='20000000-0000-4000-8000-000000000001';",
+      "operand_type": "int 29.02.1900 century non-leap",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "diag_message": "new row for relation \"garden_seed_batches\" violates check constraint \"ck_garden_seed_batches_expiry_shape\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V07",
+      "desc": "int 29.02.2100 century non-leap",
+      "sql": "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2100, expiry_month=2, expiry_day=29 WHERE id='20000000-0000-4000-8000-000000000001';",
+      "operand_type": "int 29.02.2100 century non-leap",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "diag_message": "new row for relation \"garden_seed_batches\" violates check constraint \"ck_garden_seed_batches_expiry_shape\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V08",
+      "desc": "int month 0",
+      "sql": "UPDATE garden_seed_batches SET expiry_precision='month', expiry_year=2027, expiry_month=0, expiry_day=NULL WHERE id='20000000-0000-4000-8000-000000000001';",
+      "operand_type": "int month 0",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "diag_message": "new row for relation \"garden_seed_batches\" violates check constraint \"ck_garden_seed_batches_expiry_shape\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V09",
+      "desc": "int month 13",
+      "sql": "UPDATE garden_seed_batches SET expiry_precision='month', expiry_year=2027, expiry_month=13, expiry_day=NULL WHERE id='20000000-0000-4000-8000-000000000001';",
+      "operand_type": "int month 13",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "diag_message": "new row for relation \"garden_seed_batches\" violates check constraint \"ck_garden_seed_batches_expiry_shape\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V10",
+      "desc": "int 31.04.2027",
+      "sql": "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2027, expiry_month=4, expiry_day=31 WHERE id='20000000-0000-4000-8000-000000000001';",
+      "operand_type": "int 31.04.2027",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batches_expiry_shape",
+        "diag_message": "new row for relation \"garden_seed_batches\" violates check constraint \"ck_garden_seed_batches_expiry_shape\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V11",
+      "desc": "29.02.2028 leap",
+      "sql": "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2028, expiry_month=2, expiry_day=29 WHERE id='20000000-0000-4000-8000-000000000001';",
+      "operand_type": "int 2028/2/29",
+      "mode": "success",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "stored": "day / 2028 / 2 / 29"
+      },
+      "actual": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "select_result": "day / 2028 / 2 / 29"
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V12",
+      "desc": "29.02.2000 leap",
+      "sql": "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2000, expiry_month=2, expiry_day=29 WHERE id='20000000-0000-4000-8000-000000000001';",
+      "operand_type": "int 2000/2/29",
+      "mode": "success",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "stored": "day / 2000 / 2 / 29"
+      },
+      "actual": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "select_result": "day / 2000 / 2 / 29"
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V13",
+      "desc": "31.01.2027",
+      "sql": "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2027, expiry_month=1, expiry_day=31 WHERE id='20000000-0000-4000-8000-000000000001';",
+      "operand_type": "int 2027/1/31",
+      "mode": "success",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "stored": "day / 2027 / 1 / 31"
+      },
+      "actual": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "select_result": "day / 2027 / 1 / 31"
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V14",
+      "desc": "30.04.2027",
+      "sql": "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2027, expiry_month=4, expiry_day=30 WHERE id='20000000-0000-4000-8000-000000000001';",
+      "operand_type": "int 2027/4/30",
+      "mode": "success",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "stored": "day / 2027 / 4 / 30"
+      },
+      "actual": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "select_result": "day / 2027 / 4 / 30"
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V15",
+      "desc": "culture NULL -> NOT NULL",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at) VALUES ('20000000-0000-4000-8000-000000001015', '10000000-0000-4000-8000-000000000001', NULL, 'x', 'unknown', 'unknown', now(), now());",
+      "operand_type": "NULL",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23502",
+        "psycopg_class": "NotNullViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "NotNullViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23502",
+        "constraint": null,
+        "diag_message": "null value in column \"culture\" of relation \"garden_seed_batches\" violates not-null constraint",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23502",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V16",
+      "desc": "remaining_kind=exact count NULL -> shape CHECK",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, remaining_count) VALUES ('20000000-0000-4000-8000-000000001016', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'exact', 'unknown', now(), now(), NULL);",
+      "operand_type": "NULL/integer",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batches_remaining_shape",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batches_remaining_shape",
+        "diag_message": "new row for relation \"garden_seed_batches\" violates check constraint \"ck_garden_seed_batches_remaining_shape\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V17",
+      "desc": "exact count=0 -> CHECK",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, remaining_count) VALUES ('20000000-0000-4000-8000-000000001017', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'exact', 'unknown', now(), now(), 0);",
+      "operand_type": "integer",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batches_remaining_shape",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batches_remaining_shape",
+        "diag_message": "new row for relation \"garden_seed_batches\" violates check constraint \"ck_garden_seed_batches_remaining_shape\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V18",
+      "desc": "zero with count=5 -> CHECK",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, remaining_count) VALUES ('20000000-0000-4000-8000-000000001018', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'zero', 'unknown', now(), now(), 5);",
+      "operand_type": "integer",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batches_remaining_shape",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batches_remaining_shape",
+        "diag_message": "new row for relation \"garden_seed_batches\" violates check constraint \"ck_garden_seed_batches_remaining_shape\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V19",
+      "desc": "fraction 'some' -> dictionary CHECK",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, remaining_fraction) VALUES ('20000000-0000-4000-8000-000000001019', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'fraction', 'unknown', now(), now(), 'some');",
+      "operand_type": "text",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batches_remaining_shape",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batches_remaining_shape",
+        "diag_message": "new row for relation \"garden_seed_batches\" violates check constraint \"ck_garden_seed_batches_remaining_shape\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V20",
+      "desc": "qualitative 'little' accepted",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, remaining_qualifier) VALUES ('20000000-0000-4000-8000-000000001020', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'qualitative', 'unknown', now(), now(), 'little');",
+      "operand_type": "text",
+      "mode": "success",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "stored": "remaining_kind='qualitative', remaining_qualifier='little'"
+      },
+      "actual": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "select_result": "qualitative=little"
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V21",
+      "desc": "origin='gift' -> origin CHECK",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, origin) VALUES ('20000000-0000-4000-8000-000000001021', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now(), 'gift');",
+      "operand_type": "text",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batches_origin",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batches_origin",
+        "diag_message": "new row for relation \"garden_seed_batches\" violates check constraint \"ck_garden_seed_batches_origin\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V22",
+      "desc": "purchased + collected_year -> cross CHECK",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, origin, collected_year) VALUES ('20000000-0000-4000-8000-000000001022', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now(), 'purchased', 2025);",
+      "operand_type": "text/smallint",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batches_collected_year",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batches_collected_year",
+        "diag_message": "new row for relation \"garden_seed_batches\" violates check constraint \"ck_garden_seed_batches_collected_year\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V23",
+      "desc": "self_collected + 2100 accepted",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, origin, collected_year) VALUES ('20000000-0000-4000-8000-000000001023', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now(), 'self_collected', 2100);",
+      "operand_type": "text/smallint",
+      "mode": "success",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "stored": "origin='self_collected', collected_year=2100"
+      },
+      "actual": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "select_result": "self_collected=2100"
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V24",
+      "desc": "culture length 101 -> varchar(100) 22001 before CHECK",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at) VALUES ('20000000-0000-4000-8000-000000001024', '10000000-0000-4000-8000-000000000001', repeat('x',101), 'x', 'unknown', 'unknown', now(), now());",
+      "operand_type": "text expression (not varchar(100))",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "22001",
+        "psycopg_class": "StringDataRightTruncation",
+        "sqlalchemy_class": "DataError",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "StringDataRightTruncation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "22001",
+        "constraint": null,
+        "diag_message": "value too long for type character varying(100)",
+        "sqlalchemy_class": "DataError",
+        "sqlalchemy_sqlstate": "22001",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V25",
+      "desc": "нечисловая строка",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, version) VALUES ('20000000-0000-4000-8000-000000001025', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now(), 'abc');",
+      "operand_type": "untyped string literal",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "22P02",
+        "psycopg_class": "InvalidTextRepresentation",
+        "sqlalchemy_class": "DataError",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "InvalidTextRepresentation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "22P02",
+        "constraint": null,
+        "diag_message": "invalid input syntax for type integer: \"abc\"",
+        "sqlalchemy_class": "DataError",
+        "sqlalchemy_sqlstate": "22P02",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V26",
+      "desc": "дробная строка",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, version) VALUES ('20000000-0000-4000-8000-000000001026', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now(), '1.5');",
+      "operand_type": "untyped string literal",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "22P02",
+        "psycopg_class": "InvalidTextRepresentation",
+        "sqlalchemy_class": "DataError",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "InvalidTextRepresentation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "22P02",
+        "constraint": null,
+        "diag_message": "invalid input syntax for type integer: \"1.5\"",
+        "sqlalchemy_class": "DataError",
+        "sqlalchemy_sqlstate": "22P02",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V27",
+      "desc": "typed text в integer",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, version) VALUES ('20000000-0000-4000-8000-000000001027', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now(), CAST('abc' AS text));",
+      "operand_type": "typed text",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "42804",
+        "psycopg_class": "DatatypeMismatch",
+        "sqlalchemy_class": "ProgrammingError",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "DatatypeMismatch",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "42804",
+        "constraint": null,
+        "diag_message": "column \"version\" is of type integer but expression is of type text",
+        "sqlalchemy_class": "ProgrammingError",
+        "sqlalchemy_sqlstate": "42804",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V28",
+      "desc": "typed varchar в integer",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, version) VALUES ('20000000-0000-4000-8000-000000001028', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now(), CAST('1.5' AS varchar));",
+      "operand_type": "typed varchar",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "42804",
+        "psycopg_class": "DatatypeMismatch",
+        "sqlalchemy_class": "ProgrammingError",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "DatatypeMismatch",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "42804",
+        "constraint": null,
+        "diag_message": "column \"version\" is of type integer but expression is of type character varying",
+        "sqlalchemy_class": "ProgrammingError",
+        "sqlalchemy_sqlstate": "42804",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V29",
+      "desc": "boolean в integer",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, version) VALUES ('20000000-0000-4000-8000-000000001029', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now(), TRUE);",
+      "operand_type": "boolean",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "42804",
+        "psycopg_class": "DatatypeMismatch",
+        "sqlalchemy_class": "ProgrammingError",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "DatatypeMismatch",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "42804",
+        "constraint": null,
+        "diag_message": "column \"version\" is of type integer but expression is of type boolean",
+        "sqlalchemy_class": "ProgrammingError",
+        "sqlalchemy_sqlstate": "42804",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V30",
+      "desc": "integer[] в integer",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, version) VALUES ('20000000-0000-4000-8000-000000001030', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now(), ARRAY[1]);",
+      "operand_type": "integer[]",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "42804",
+        "psycopg_class": "DatatypeMismatch",
+        "sqlalchemy_class": "ProgrammingError",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "DatatypeMismatch",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "42804",
+        "constraint": null,
+        "diag_message": "column \"version\" is of type integer but expression is of type integer[]",
+        "sqlalchemy_class": "ProgrammingError",
+        "sqlalchemy_sqlstate": "42804",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V31",
+      "desc": "boolean TRUE assigned to varchar notes",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, notes) VALUES ('20000000-0000-4000-8000-000000001031', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now(), TRUE);",
+      "operand_type": "boolean",
+      "mode": "success",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "stored": "'true' (length=4)"
+      },
+      "actual": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "select_result": "true|4"
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V32",
+      "desc": "integer[] assigned to varchar notes",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, notes) VALUES ('20000000-0000-4000-8000-000000001032', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now(), ARRAY[1]);",
+      "operand_type": "integer[]",
+      "mode": "success",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "stored": "'{1}' (length=3)"
+      },
+      "actual": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "select_result": "{1}|3"
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V33",
+      "desc": "bytea assigned to varchar notes; hex output",
+      "sql": "SET bytea_output='hex';\nINSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, notes) VALUES ('20000000-0000-4000-8000-000000001033', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now(), decode('616263','hex'));",
+      "operand_type": "bytea (bytea_output=hex)",
+      "mode": "success",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "stored": "'\\x616263' (length=8)"
+      },
+      "actual": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "select_result": "\\x616263|8"
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V34",
+      "desc": "numeric 1.5 -> integer rounds to 2",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, version) VALUES ('20000000-0000-4000-8000-000000001034', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now(), CAST(1.5 AS numeric));",
+      "operand_type": "numeric",
+      "mode": "success",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "stored": "version=2"
+      },
+      "actual": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "select_result": 2
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V35",
+      "desc": "numeric 0.4 -> integer 0 fails version CHECK",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, version) VALUES ('20000000-0000-4000-8000-000000001035', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now(), CAST(0.4 AS numeric));",
+      "operand_type": "numeric",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batches_version",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batches_version",
+        "diag_message": "new row for relation \"garden_seed_batches\" violates check constraint \"ck_garden_seed_batches_version\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V36",
+      "desc": "SELECT chr(0) -> 54000 program_limit_exceeded",
+      "sql": "SELECT chr(0);",
+      "operand_type": "text (server)",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "54000",
+        "psycopg_class": "ProgramLimitExceeded",
+        "sqlalchemy_class": "not_normalized",
+        "sqlalchemy_observed": "OperationalError",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "ProgramLimitExceeded",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "54000",
+        "constraint": null,
+        "diag_message": "null character not permitted",
+        "sqlalchemy_class": "OperationalError",
+        "sqlalchemy_sqlstate": "54000",
+        "unchanged": true,
+        "sqlalchemy_observed_expected": "OperationalError",
+        "sqlalchemy_observed_matches": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V37",
+      "desc": "server-side NUL byte to UTF8 text -> 22021",
+      "sql": "SELECT convert_from(decode('00','hex'), 'UTF8');",
+      "operand_type": "bytea -> text (server)",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "22021",
+        "psycopg_class": "CharacterNotInRepertoire",
+        "sqlalchemy_class": "DataError",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CharacterNotInRepertoire",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "22021",
+        "constraint": null,
+        "diag_message": "invalid byte sequence for encoding \"UTF8\": 0x00",
+        "sqlalchemy_class": "DataError",
+        "sqlalchemy_sqlstate": "22021",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V38",
+      "desc": "INSERT notes=chr(0) -> 54000",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, notes) VALUES ('20000000-0000-4000-8000-000000001038', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now(), chr(0));",
+      "operand_type": "text (server)",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "54000",
+        "psycopg_class": "ProgramLimitExceeded",
+        "sqlalchemy_class": "not_normalized",
+        "sqlalchemy_observed": "OperationalError",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "ProgramLimitExceeded",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "54000",
+        "constraint": null,
+        "diag_message": "null character not permitted",
+        "sqlalchemy_class": "OperationalError",
+        "sqlalchemy_sqlstate": "54000",
+        "unchanged": true,
+        "sqlalchemy_observed_expected": "OperationalError",
+        "sqlalchemy_observed_matches": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V39",
+      "desc": "idempotency key contains space -> key_chars CHECK",
+      "sql": "INSERT INTO garden_seed_batch_requests (id, user_id, idempotency_key, request_fingerprint, batch_id, created_at) VALUES ('30000000-0000-4000-8000-000000001039', '10000000-0000-4000-8000-000000000001', 'A B', repeat('a',64), '20000000-0000-4000-8000-000000000001', now());",
+      "operand_type": "text",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batch_requests_key_chars",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batch_requests_key_chars",
+        "diag_message": "new row for relation \"garden_seed_batch_requests\" violates check constraint \"ck_garden_seed_batch_requests_key_chars\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V40",
+      "desc": "key length 129 -> varchar(128) 22001 before CHECK",
+      "sql": "INSERT INTO garden_seed_batch_requests (id, user_id, idempotency_key, request_fingerprint, batch_id, created_at) VALUES ('30000000-0000-4000-8000-000000001040', '10000000-0000-4000-8000-000000000001', repeat('A',129), repeat('a',64), '20000000-0000-4000-8000-000000000001', now());",
+      "operand_type": "text expression (not varchar(128))",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "22001",
+        "psycopg_class": "StringDataRightTruncation",
+        "sqlalchemy_class": "DataError",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "StringDataRightTruncation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "22001",
+        "constraint": null,
+        "diag_message": "value too long for type character varying(128)",
+        "sqlalchemy_class": "DataError",
+        "sqlalchemy_sqlstate": "22001",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V41",
+      "desc": "fingerprint 63 chars -> fingerprint_chars CHECK",
+      "sql": "INSERT INTO garden_seed_batch_requests (id, user_id, idempotency_key, request_fingerprint, batch_id, created_at) VALUES ('30000000-0000-4000-8000-000000001041', '10000000-0000-4000-8000-000000000001', 'k1', repeat('a',63), '20000000-0000-4000-8000-000000000001', now());",
+      "operand_type": "text expression",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batch_requests_fingerprint_chars",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batch_requests_fingerprint_chars",
+        "diag_message": "new row for relation \"garden_seed_batch_requests\" violates check constraint \"ck_garden_seed_batch_requests_fingerprint_chars\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V42",
+      "desc": "fingerprint contains 'g' -> chars CHECK",
+      "sql": "INSERT INTO garden_seed_batch_requests (id, user_id, idempotency_key, request_fingerprint, batch_id, created_at) VALUES ('30000000-0000-4000-8000-000000001042', '10000000-0000-4000-8000-000000000001', 'k2', repeat('g',64), '20000000-0000-4000-8000-000000000001', now());",
+      "operand_type": "text expression",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23514",
+        "psycopg_class": "CheckViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "ck_garden_seed_batch_requests_fingerprint_chars",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "CheckViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23514",
+        "constraint": "ck_garden_seed_batch_requests_fingerprint_chars",
+        "diag_message": "new row for relation \"garden_seed_batch_requests\" violates check constraint \"ck_garden_seed_batch_requests_fingerprint_chars\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23514",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V43",
+      "desc": "fingerprint 65 chars -> varchar(64) 22001",
+      "sql": "INSERT INTO garden_seed_batch_requests (id, user_id, idempotency_key, request_fingerprint, batch_id, created_at) VALUES ('30000000-0000-4000-8000-000000001043', '10000000-0000-4000-8000-000000000001', 'k3', repeat('a',65), '20000000-0000-4000-8000-000000000001', now());",
+      "operand_type": "text expression (not varchar(64))",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "22001",
+        "psycopg_class": "StringDataRightTruncation",
+        "sqlalchemy_class": "DataError",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "StringDataRightTruncation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "22001",
+        "constraint": null,
+        "diag_message": "value too long for type character varying(64)",
+        "sqlalchemy_class": "DataError",
+        "sqlalchemy_sqlstate": "22001",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V44",
+      "desc": "valid ledger insert with active own batch",
+      "sql": "INSERT INTO garden_seed_batch_requests (id, user_id, idempotency_key, request_fingerprint, batch_id, created_at) VALUES ('30000000-0000-4000-8000-000000001044', '10000000-0000-4000-8000-000000000001', 'key-ok', repeat('a',64), '20000000-0000-4000-8000-000000000001', now());",
+      "operand_type": "text/uuid",
+      "mode": "success",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "stored": "key-ok -> B1 -> aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "actual": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "select_result": "key-ok->20000000-0000-4000-8000-000000000001->aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V45",
+      "desc": "duplicate (user_id, idempotency_key) -> unique_violation",
+      "sql": "INSERT INTO garden_seed_batch_requests (id, user_id, idempotency_key, request_fingerprint, batch_id, created_at) VALUES ('30000000-0000-4000-8000-000000001046', '10000000-0000-4000-8000-000000000001', 'key-dup', repeat('b',64), '20000000-0000-4000-8000-000000000001', now());",
+      "operand_type": "text",
+      "mode": "error",
+      "setup": [
+        "INSERT INTO garden_seed_batch_requests (id, user_id, idempotency_key, request_fingerprint, batch_id, created_at) VALUES ('30000000-0000-4000-8000-000000001045', '10000000-0000-4000-8000-000000000001', 'key-dup', repeat('a',64), '20000000-0000-4000-8000-000000000001', now());"
+      ],
+      "params": null,
+      "expected": {
+        "sqlstate": "23505",
+        "psycopg_class": "UniqueViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "uq_garden_seed_batch_requests_user_key",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "UniqueViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23505",
+        "constraint": "uq_garden_seed_batch_requests_user_key",
+        "diag_message": "duplicate key value violates unique constraint \"uq_garden_seed_batch_requests_user_key\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23505",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V46",
+      "desc": "user2 ledger references user1 batch -> composite FK 23503",
+      "sql": "INSERT INTO garden_seed_batch_requests (id, user_id, idempotency_key, request_fingerprint, batch_id, created_at) VALUES ('30000000-0000-4000-8000-000000001046', '10000000-0000-4000-8000-000000000002', 'key-u2', repeat('a',64), '20000000-0000-4000-8000-000000000001', now());",
+      "operand_type": "uuid",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "23503",
+        "psycopg_class": "ForeignKeyViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "fk_garden_seed_batch_requests_batch",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "ForeignKeyViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23503",
+        "constraint": "fk_garden_seed_batch_requests_batch",
+        "diag_message": "insert or update on table \"garden_seed_batch_requests\" violates foreign key constraint \"fk_garden_seed_batch_requests_batch\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23503",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V47",
+      "desc": "delete batch with active ledger -> ON DELETE NO ACTION 23503",
+      "sql": "DELETE FROM garden_seed_batches WHERE id='20000000-0000-4000-8000-000000000001';",
+      "operand_type": "uuid",
+      "mode": "error",
+      "setup": [
+        "INSERT INTO garden_seed_batch_requests (id, user_id, idempotency_key, request_fingerprint, batch_id, created_at) VALUES ('30000000-0000-4000-8000-000000001047', '10000000-0000-4000-8000-000000000001', 'key-fk', repeat('a',64), '20000000-0000-4000-8000-000000000001', now());"
+      ],
+      "params": null,
+      "expected": {
+        "sqlstate": "23503",
+        "psycopg_class": "ForeignKeyViolation",
+        "sqlalchemy_class": "IntegrityError",
+        "constraint": "fk_garden_seed_batch_requests_batch",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "ForeignKeyViolation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "23503",
+        "constraint": "fk_garden_seed_batch_requests_batch",
+        "diag_message": "update or delete on table \"garden_seed_batches\" violates foreign key constraint \"fk_garden_seed_batch_requests_batch\" on table \"garden_seed_batch_requests\"",
+        "sqlalchemy_class": "IntegrityError",
+        "sqlalchemy_sqlstate": "23503",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V48",
+      "desc": "delete user -> cascades both Garden tables",
+      "sql": "DELETE FROM users WHERE id='10000000-0000-4000-8000-000000000003';",
+      "operand_type": "uuid",
+      "mode": "success",
+      "setup": [
+        "INSERT INTO users (id) VALUES ('10000000-0000-4000-8000-000000000003');",
+        "INSERT INTO garden_seed_batches (id,user_id,culture,culture_search,remaining_kind,expiry_precision,created_at,updated_at) VALUES ('20000000-0000-4000-8000-000000001048','10000000-0000-4000-8000-000000000003','Томат','томат','unknown','unknown',now(),now());",
+        "INSERT INTO garden_seed_batch_requests (id, user_id, idempotency_key, request_fingerprint, batch_id, created_at) VALUES ('30000000-0000-4000-8000-000000001048', '10000000-0000-4000-8000-000000000003', 'key-del', repeat('a',64), '20000000-0000-4000-8000-000000001048', now());"
+      ],
+      "params": null,
+      "expected": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "stored": "garden_seed_batches=0, garden_seed_batch_requests=0 for U_DEL"
+      },
+      "actual": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "select_result": "0,0"
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V49",
+      "desc": "select stored notes/length for V31–V33 assignments",
+      "sql": "SELECT notes, length(notes) FROM garden_seed_batches WHERE id IN ('20000000-0000-4000-8000-000000001049','20000000-0000-4000-8000-000000001050','20000000-0000-4000-8000-000000001051') ORDER BY id;",
+      "operand_type": "—",
+      "mode": "select",
+      "setup": [
+        "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, notes) VALUES ('20000000-0000-4000-8000-000000001049', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now(), TRUE);",
+        "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, notes) VALUES ('20000000-0000-4000-8000-000000001050', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now(), ARRAY[1]);",
+        "SET bytea_output='hex';",
+        "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, notes) VALUES ('20000000-0000-4000-8000-000000001051', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now(), decode('616263','hex'));"
+      ],
+      "params": null,
+      "expected": {
+        "sqlstate": null,
+        "stored": "[('true',4), ('{1}',3), ('\\\\x616263',8)]"
+      },
+      "actual": {
+        "sqlstate": null,
+        "select_result": [
+          [
+            "true",
+            4
+          ],
+          [
+            "{1}",
+            3
+          ],
+          [
+            "\\x616263",
+            8
+          ]
+        ]
+      },
+      "pass": true,
+      "normative": true
+    },
+    {
+      "id": "V51",
+      "desc": "negative UPDATEs rolled back; V14 accepted; row = day/2027/4/30",
+      "sql": "SELECT expiry_precision, expiry_year, expiry_month, expiry_day FROM garden_seed_batches WHERE id='20000000-0000-4000-8000-000000000001';",
+      "operand_type": "integer sequence",
+      "mode": "select",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": null,
+        "stored": "day / 2027 / 4 / 30"
+      },
+      "actual": {
+        "negative_sqlstates": [
+          "23514",
+          "23514",
+          "23514",
+          "23514",
+          "23514",
+          "23514",
+          "23514",
+          "23514",
+          "23514",
+          "23514"
+        ],
+        "rollback_all_rows_fields_intact": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          true,
+          true
+        ],
+        "update_rowcount": 1,
+        "select_result": [
+          "day",
+          2027,
+          4,
+          30
+        ],
+        "sqlstate": null
+      },
+      "pass": true,
+      "sequence": [
+        "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2027, expiry_month=2, expiry_day=0 WHERE id='20000000-0000-4000-8000-000000000001';",
+        "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2027, expiry_month=2, expiry_day=-1 WHERE id='20000000-0000-4000-8000-000000000001';",
+        "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2027, expiry_month=1, expiry_day=32 WHERE id='20000000-0000-4000-8000-000000000001';",
+        "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2027, expiry_month=2, expiry_day=30 WHERE id='20000000-0000-4000-8000-000000000001';",
+        "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2027, expiry_month=2, expiry_day=29 WHERE id='20000000-0000-4000-8000-000000000001';",
+        "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=1900, expiry_month=2, expiry_day=29 WHERE id='20000000-0000-4000-8000-000000000001';",
+        "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2100, expiry_month=2, expiry_day=29 WHERE id='20000000-0000-4000-8000-000000000001';",
+        "UPDATE garden_seed_batches SET expiry_precision='month', expiry_year=2027, expiry_month=0, expiry_day=NULL WHERE id='20000000-0000-4000-8000-000000000001';",
+        "UPDATE garden_seed_batches SET expiry_precision='month', expiry_year=2027, expiry_month=13, expiry_day=NULL WHERE id='20000000-0000-4000-8000-000000000001';",
+        "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2027, expiry_month=4, expiry_day=31 WHERE id='20000000-0000-4000-8000-000000000001';",
+        "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2027, expiry_month=4, expiry_day=30 WHERE id='20000000-0000-4000-8000-000000000001';",
+        "SELECT expiry_precision, expiry_year, expiry_month, expiry_day FROM garden_seed_batches WHERE id='20000000-0000-4000-8000-000000000001';"
+      ],
+      "normative": true
+    },
+    {
+      "id": "P01",
+      "desc": "client psycopg.DataError before send; sqlstate None",
+      "sql": "INSERT INTO vec_t (notes) VALUES (%s); -- param: Python str 'a\\x00b'",
+      "operand_type": "text-параметр с U+0000 (bind)",
+      "mode": "client_error",
+      "setup": [],
+      "params": "('a\\x00b',)",
+      "expected": {
+        "sqlstate": null,
+        "psycopg_class": "DataError",
+        "sqlalchemy_class": "DataError",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "DataError",
+        "psycopg_module": "psycopg",
+        "sqlstate": null,
+        "constraint": null,
+        "diag_message": null,
+        "client_exception": "DataError",
+        "client_module": "psycopg",
+        "sqlalchemy_class": "DataError",
+        "sqlalchemy_sqlstate": null,
+        "unchanged_all_rows_fields": true
+      },
+      "pass": true,
+      "sequence": [
+        {
+          "step": "psycopg.execute",
+          "sql": "INSERT INTO vec_t (notes) VALUES (%s);",
+          "params": "('a\\\\x00b',)"
+        },
+        {
+          "step": "psycopg.rollback"
+        },
+        {
+          "step": "sqlalchemy.execute",
+          "sql": "INSERT INTO vec_t (notes) VALUES (:p);",
+          "params": "{'p': 'a\\\\x00b'}"
+        },
+        {
+          "step": "sqlalchemy.rollback"
+        }
+      ],
+      "normative": true
+    },
+    {
+      "id": "P17",
+      "desc": "after series of errors and ROLLBACK base row preserved ('base',1)",
+      "sql": "SELECT notes, version FROM garden_seed_batches WHERE id='20000000-0000-4000-8000-000000000001';",
+      "operand_type": "—",
+      "mode": "select",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": null,
+        "stored": "base, 1"
+      },
+      "actual": {
+        "sequence_sqlstates": [
+          "23514",
+          "23502",
+          "23514"
+        ],
+        "rollback_all_rows_fields_intact": [
+          true,
+          true,
+          true
+        ],
+        "select_result": [
+          "base",
+          1
+        ],
+        "sqlstate": null
+      },
+      "pass": true,
+      "sequence": [
+        "UPDATE garden_seed_batches SET expiry_precision='day', expiry_year=2027, expiry_month=2, expiry_day=30 WHERE id='20000000-0000-4000-8000-000000000001';",
+        "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at) VALUES ('20000000-0000-4000-8000-000000001917', '10000000-0000-4000-8000-000000000001', NULL, 'x', 'unknown', 'unknown', now(), now());",
+        "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at, origin) VALUES ('20000000-0000-4000-8000-000000001918', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now(), 'gift');",
+        "SELECT notes, version FROM garden_seed_batches WHERE id='20000000-0000-4000-8000-000000000001';"
+      ],
+      "normative": true
+    },
+    {
+      "id": "N01",
+      "desc": "invalid UUID literal into PostgreSQL uuid -> 22P02",
+      "sql": "INSERT INTO garden_seed_batches (id, user_id, culture, culture_search, remaining_kind, expiry_precision, created_at, updated_at) VALUES ('not-a-uuid', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', now(), now());",
+      "operand_type": "untyped string literal into uuid",
+      "mode": "error",
+      "setup": [],
+      "params": null,
+      "expected": {
+        "sqlstate": "22P02",
+        "psycopg_class": "InvalidTextRepresentation",
+        "sqlalchemy_class": "DataError",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "InvalidTextRepresentation",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "22P02",
+        "constraint": null,
+        "diag_message": "invalid input syntax for type uuid: \"not-a-uuid\"",
+        "sqlalchemy_class": "DataError",
+        "sqlalchemy_sqlstate": "22P02",
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": false
+    },
+    {
+      "id": "N02",
+      "desc": "client int parameter accepted as version=1",
+      "sql": "INSERT INTO garden_seed_batches (id,user_id,culture,culture_search,remaining_kind,expiry_precision,version,created_at,updated_at) VALUES (%s,%s,%s,%s,%s,%s,%s,now(),now());",
+      "operand_type": "Python int bind -> integer",
+      "mode": "success",
+      "setup": [],
+      "params": "('20000000-0000-4000-8000-000000001902', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', 1)",
+      "expected": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "stored": "version=1"
+      },
+      "actual": {
+        "sqlstate": null,
+        "rowcount": 1,
+        "select_result": 1
+      },
+      "pass": true,
+      "normative": false
+    },
+    {
+      "id": "N03",
+      "desc": "client bool parameter into integer column -> datatype_mismatch",
+      "sql": "INSERT INTO garden_seed_batches (id,user_id,culture,culture_search,remaining_kind,expiry_precision,version,created_at,updated_at) VALUES (%s,%s,%s,%s,%s,%s,%s,now(),now());",
+      "operand_type": "Python bool bind -> boolean -> integer",
+      "mode": "client_error",
+      "setup": [],
+      "params": "('20000000-0000-4000-8000-000000001903', '10000000-0000-4000-8000-000000000001', 'Томат', 'томат', 'unknown', 'unknown', True)",
+      "expected": {
+        "sqlstate": "42804",
+        "psycopg_class": "DatatypeMismatch",
+        "unchanged": true
+      },
+      "actual": {
+        "psycopg_class": "DatatypeMismatch",
+        "psycopg_module": "psycopg.errors",
+        "sqlstate": "42804",
+        "constraint": null,
+        "diag_message": "column \"version\" is of type integer but expression is of type boolean",
+        "sqlalchemy_class": null,
+        "sqlalchemy_sqlstate": null,
+        "unchanged": true
+      },
+      "pass": true,
+      "normative": false
+    }
+  ],
+  "gaps": [
+    {
+      "id": "V50",
+      "status": "EXCLUDED (historical definition absent; Q14)",
+      "disposition": "excluded",
+      "rationale": "Q14: 52 defined normative IDs are RUN/PASS; the 16 undefined historical IDs are excluded from RUN/PASS. Contract §3.5 defines V49 and V51 but not V50; V50 is not reconstructed and not replaced. N01–N03 remain supplementary new IDs only.",
+      "replacement_id": null
+    },
+    {
+      "id": "P02",
+      "status": "EXCLUDED (historical definition absent; Q14)",
+      "disposition": "excluded",
+      "rationale": "P02–P16 have no definition in Contract §3.5. Per Q14 they are excluded from RUN/PASS, not reconstructed, and not claimed as coverage. N01–N03 remain supplementary new IDs only (not replacements for these historical IDs)."
+    },
+    {
+      "id": "P03",
+      "status": "EXCLUDED (historical definition absent; Q14)",
+      "disposition": "excluded",
+      "rationale": "P02–P16 have no definition in Contract §3.5. Per Q14 they are excluded from RUN/PASS, not reconstructed, and not claimed as coverage. N01–N03 remain supplementary new IDs only (not replacements for these historical IDs)."
+    },
+    {
+      "id": "P04",
+      "status": "EXCLUDED (historical definition absent; Q14)",
+      "disposition": "excluded",
+      "rationale": "P02–P16 have no definition in Contract §3.5. Per Q14 they are excluded from RUN/PASS, not reconstructed, and not claimed as coverage. N01–N03 remain supplementary new IDs only (not replacements for these historical IDs)."
+    },
+    {
+      "id": "P05",
+      "status": "EXCLUDED (historical definition absent; Q14)",
+      "disposition": "excluded",
+      "rationale": "P02–P16 have no definition in Contract §3.5. Per Q14 they are excluded from RUN/PASS, not reconstructed, and not claimed as coverage. N01–N03 remain supplementary new IDs only (not replacements for these historical IDs)."
+    },
+    {
+      "id": "P06",
+      "status": "EXCLUDED (historical definition absent; Q14)",
+      "disposition": "excluded",
+      "rationale": "P02–P16 have no definition in Contract §3.5. Per Q14 they are excluded from RUN/PASS, not reconstructed, and not claimed as coverage. N01–N03 remain supplementary new IDs only (not replacements for these historical IDs)."
+    },
+    {
+      "id": "P07",
+      "status": "EXCLUDED (historical definition absent; Q14)",
+      "disposition": "excluded",
+      "rationale": "P02–P16 have no definition in Contract §3.5. Per Q14 they are excluded from RUN/PASS, not reconstructed, and not claimed as coverage. N01–N03 remain supplementary new IDs only (not replacements for these historical IDs)."
+    },
+    {
+      "id": "P08",
+      "status": "EXCLUDED (historical definition absent; Q14)",
+      "disposition": "excluded",
+      "rationale": "P02–P16 have no definition in Contract §3.5. Per Q14 they are excluded from RUN/PASS, not reconstructed, and not claimed as coverage. N01–N03 remain supplementary new IDs only (not replacements for these historical IDs)."
+    },
+    {
+      "id": "P09",
+      "status": "EXCLUDED (historical definition absent; Q14)",
+      "disposition": "excluded",
+      "rationale": "P02–P16 have no definition in Contract §3.5. Per Q14 they are excluded from RUN/PASS, not reconstructed, and not claimed as coverage. N01–N03 remain supplementary new IDs only (not replacements for these historical IDs)."
+    },
+    {
+      "id": "P10",
+      "status": "EXCLUDED (historical definition absent; Q14)",
+      "disposition": "excluded",
+      "rationale": "P02–P16 have no definition in Contract §3.5. Per Q14 they are excluded from RUN/PASS, not reconstructed, and not claimed as coverage. N01–N03 remain supplementary new IDs only (not replacements for these historical IDs)."
+    },
+    {
+      "id": "P11",
+      "status": "EXCLUDED (historical definition absent; Q14)",
+      "disposition": "excluded",
+      "rationale": "P02–P16 have no definition in Contract §3.5. Per Q14 they are excluded from RUN/PASS, not reconstructed, and not claimed as coverage. N01–N03 remain supplementary new IDs only (not replacements for these historical IDs)."
+    },
+    {
+      "id": "P12",
+      "status": "EXCLUDED (historical definition absent; Q14)",
+      "disposition": "excluded",
+      "rationale": "P02–P16 have no definition in Contract §3.5. Per Q14 they are excluded from RUN/PASS, not reconstructed, and not claimed as coverage. N01–N03 remain supplementary new IDs only (not replacements for these historical IDs)."
+    },
+    {
+      "id": "P13",
+      "status": "EXCLUDED (historical definition absent; Q14)",
+      "disposition": "excluded",
+      "rationale": "P02–P16 have no definition in Contract §3.5. Per Q14 they are excluded from RUN/PASS, not reconstructed, and not claimed as coverage. N01–N03 remain supplementary new IDs only (not replacements for these historical IDs)."
+    },
+    {
+      "id": "P14",
+      "status": "EXCLUDED (historical definition absent; Q14)",
+      "disposition": "excluded",
+      "rationale": "P02–P16 have no definition in Contract §3.5. Per Q14 they are excluded from RUN/PASS, not reconstructed, and not claimed as coverage. N01–N03 remain supplementary new IDs only (not replacements for these historical IDs)."
+    },
+    {
+      "id": "P15",
+      "status": "EXCLUDED (historical definition absent; Q14)",
+      "disposition": "excluded",
+      "rationale": "P02–P16 have no definition in Contract §3.5. Per Q14 they are excluded from RUN/PASS, not reconstructed, and not claimed as coverage. N01–N03 remain supplementary new IDs only (not replacements for these historical IDs)."
+    },
+    {
+      "id": "P16",
+      "status": "EXCLUDED (historical definition absent; Q14)",
+      "disposition": "excluded",
+      "rationale": "P02–P16 have no definition in Contract §3.5. Per Q14 they are excluded from RUN/PASS, not reconstructed, and not claimed as coverage. N01–N03 remain supplementary new IDs only (not replacements for these historical IDs)."
+    }
+  ],
+  "counts": {
+    "normative_defined_run": 52,
+    "supplementary_run": 3,
+    "pass": 55,
+    "fail": 0,
+    "historical_defined_missing_excluded": 16,
+    "historical_missing_ids": [
+      "V50",
+      "P02",
+      "P03",
+      "P04",
+      "P05",
+      "P06",
+      "P07",
+      "P08",
+      "P09",
+      "P10",
+      "P11",
+      "P12",
+      "P13",
+      "P14",
+      "P15",
+      "P16"
+    ]
+  }
+}

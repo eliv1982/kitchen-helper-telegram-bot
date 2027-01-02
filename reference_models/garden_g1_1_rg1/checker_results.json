@@ -1,0 +1,1050 @@
+{
+  "artifact": "Garden G1.1 RG-1 reference model R3.4",
+  "generated_at_utc": "2027-01-02T11:38:10.002115+00:00",
+  "scope": "reference model/checker/vectors artifact; not production/CI",
+  "bounds": {
+    "max_composite_event_depth": 5,
+    "bindings": [
+      "NONE",
+      "B1",
+      "B2"
+    ],
+    "years": [
+      2026,
+      2027
+    ],
+    "snapshot_item_alphabet": [
+      "b1",
+      "b2"
+    ],
+    "request_identities": "distinct monotonic request_id and op_id per request/operation; bootstrap_epoch and generation are separate",
+    "history": "old captures derived from reachable trace history, not synthetic stale flag",
+    "note": "bounded exploration, NOT a mathematical proof of completeness"
+  },
+  "scenarios": {
+    "total": 46,
+    "passed": 46,
+    "failed": 0,
+    "results": [
+      {
+        "name": "r2_q1_session_invalid_query_bootstrap_unconfirmed",
+        "passed": true
+      },
+      {
+        "name": "r2_q16_logout_validation_order_and_delete_foreign_code",
+        "passed": true
+      },
+      {
+        "name": "r2_http_classes_terminal_refusals_and_delete_effect",
+        "passed": true
+      },
+      {
+        "name": "r2_draft_late_results_preserve_new_draft_identity_and_content",
+        "passed": true
+      },
+      {
+        "name": "r2_draft_single_gate_no_double_effects_and_edit_ownership",
+        "passed": true
+      },
+      {
+        "name": "r2_reconcile_conflict_bfcache_and_ready_card_preservation",
+        "passed": true
+      },
+      {
+        "name": "r2_finish_during_reconciliation_deferred_context_q5",
+        "passed": true
+      },
+      {
+        "name": "r2_skip_after_reconcile_error_deferred_q6",
+        "passed": true
+      },
+      {
+        "name": "r2_nonrev_discard_deferred_and_revision_start_q6_q7",
+        "passed": true
+      },
+      {
+        "name": "r2_interrupt_started_reconciliation_by_revalidation",
+        "passed": true
+      },
+      {
+        "name": "r2_reconcile_invalid_card_version_cannot_reach_ready",
+        "passed": true
+      },
+      {
+        "name": "r2_revision_start_bfcache_and_year_repeated_back_forward",
+        "passed": true
+      },
+      {
+        "name": "r2_catalog_vs_pass_counters_and_review_refresh",
+        "passed": true
+      },
+      {
+        "name": "r2_return_to_skipped_same_pass_fresh_versions_q10",
+        "passed": true
+      },
+      {
+        "name": "r2_r24_external_changes_and_snapshot_immutability",
+        "passed": true
+      },
+      {
+        "name": "r2_read_list_suggestions_replace_and_stale",
+        "passed": true
+      },
+      {
+        "name": "r2_lookup_replaced_request_and_redelivery",
+        "passed": true
+      },
+      {
+        "name": "r2_logout_quarantine_restore_and_t19_annulled",
+        "passed": true
+      },
+      {
+        "name": "r2_logout_confirmed_clears_all_and_revalidation_branches",
+        "passed": true
+      },
+      {
+        "name": "r2_logout_preserves_obtained_ready_card_and_refusal_restores",
+        "passed": true
+      },
+      {
+        "name": "r2_f5_recovery_single_slot_and_anchor",
+        "passed": true
+      },
+      {
+        "name": "r2_preserved_draft_close_rules_and_edit_conflict",
+        "passed": true
+      },
+      {
+        "name": "r2_preserved_revision_exhausted_delete_max_and_lookup_gating",
+        "passed": true
+      },
+      {
+        "name": "r3_counter_mandatory_refresh_replaces_old_request",
+        "passed": true
+      },
+      {
+        "name": "r3_reconcile_command_wrong_batch_rejected",
+        "passed": true
+      },
+      {
+        "name": "r3_deferred_current_batch_resumed_in_active_pass",
+        "passed": true
+      },
+      {
+        "name": "r3_repeated_skip_finishes_to_summary_not_cycle",
+        "passed": true
+      },
+      {
+        "name": "r3_external_and_year_force_counter_and_list_refresh",
+        "passed": true
+      },
+      {
+        "name": "r3_version_range_and_r16_separate_delete",
+        "passed": true
+      },
+      {
+        "name": "r3_e1_e3_route_comes_from_captured_request",
+        "passed": true
+      },
+      {
+        "name": "r3_bootstrap_order_flags_query_cookie",
+        "passed": true
+      },
+      {
+        "name": "r3_deep_ten_step_s11_audit_trace",
+        "passed": true
+      },
+      {
+        "name": "r31_r24_external_change_preserves_deferred_patch_identity",
+        "passed": true
+      },
+      {
+        "name": "r31_r25_return_skipped_preserves_deferred_patch_identity",
+        "passed": true
+      },
+      {
+        "name": "r31_direct_deferred_resume_preserves_identity_payload",
+        "passed": true
+      },
+      {
+        "name": "r31_year_change_during_quarantine_preserves_refresh_obligations",
+        "passed": true
+      },
+      {
+        "name": "r31_invalid_card_classified_unreadable_before_success",
+        "passed": true
+      },
+      {
+        "name": "r32_operation_context_first_and_subsequent_pass_items",
+        "passed": true
+      },
+      {
+        "name": "r32_old_operation_not_bound_to_new_draft_same_batch",
+        "passed": true
+      },
+      {
+        "name": "r32_strict_version_types_expected_and_card",
+        "passed": true
+      },
+      {
+        "name": "r33_r07_capture_draft_fields_derived_from_operation",
+        "passed": true
+      },
+      {
+        "name": "r33_lookup_found_nested_version_preserves_intent_and_recovery",
+        "passed": true
+      },
+      {
+        "name": "r33_revision_queue_versions_no_pass_and_counter_error",
+        "passed": true
+      },
+      {
+        "name": "r33_retry_repeat_vs_r16_separate_delete",
+        "passed": true
+      },
+      {
+        "name": "r34_r16_delete_nonempty_payload_rejected_preserves_recon",
+        "passed": true
+      },
+      {
+        "name": "r34_sc_del_01_all_delete_branches_and_common_mechanism",
+        "passed": true
+      }
+    ]
+  },
+  "oracle": {
+    "total": 45,
+    "passed": 45,
+    "failed": 0,
+    "results": [
+      {
+        "case": "O_INIT_BOOTSTRAP",
+        "passed": true
+      },
+      {
+        "case": "O_CREATE_SUBMIT_SUCCESS",
+        "passed": true
+      },
+      {
+        "case": "O_CREATE_UNCERTAIN_RETRY_GATE",
+        "passed": true
+      },
+      {
+        "case": "O_TERMINAL_REFUSALS",
+        "passed": true
+      },
+      {
+        "case": "O_LOOKUP_REPLACED_REDELIVERY",
+        "passed": true
+      },
+      {
+        "case": "O_DRAFT_FOREIGN_PRESERVED",
+        "passed": true
+      },
+      {
+        "case": "O_BATCH_DELETE_SEND",
+        "passed": true
+      },
+      {
+        "case": "O_RECONCILE_INVALID_VERSION",
+        "passed": true
+      },
+      {
+        "case": "O_BFCACHE_READY_CARD",
+        "passed": true
+      },
+      {
+        "case": "O_FINISH_DURING_RECONCILE",
+        "passed": true
+      },
+      {
+        "case": "O_SKIP_AFTER_ERROR",
+        "passed": true
+      },
+      {
+        "case": "O_DISCARD_AND_REV_START",
+        "passed": true
+      },
+      {
+        "case": "O_YEAR_CHANGES",
+        "passed": true
+      },
+      {
+        "case": "O_COUNTER_AFTER_REVIEW",
+        "passed": true
+      },
+      {
+        "case": "O_R24_EXTERNAL",
+        "passed": true
+      },
+      {
+        "case": "O_R25_RETURN_SKIPPED",
+        "passed": true
+      },
+      {
+        "case": "O_LOGOUT_QUARANTINE_S11",
+        "passed": true
+      },
+      {
+        "case": "O_LOGOUT_S09_CLEAR",
+        "passed": true
+      },
+      {
+        "case": "O_R01_ERROR_TRANSITION",
+        "passed": true
+      },
+      {
+        "case": "O_READS_LIST_SUGGESTIONS",
+        "passed": true
+      },
+      {
+        "case": "O_Q1_Q15_CATALOGUE",
+        "passed": true
+      },
+      {
+        "case": "O_F5_RECOVERY",
+        "passed": true
+      },
+      {
+        "case": "O_S08_S06_S04",
+        "passed": true
+      },
+      {
+        "case": "O_BATCH_SESSION_ERROR",
+        "passed": true
+      },
+      {
+        "case": "O_R3_COUNTER_REPLACE",
+        "passed": true
+      },
+      {
+        "case": "O_R3_RECONCILE_BATCH_MISMATCH",
+        "passed": true
+      },
+      {
+        "case": "O_R3_DEFERRED_ACTIVE_PASS",
+        "passed": true
+      },
+      {
+        "case": "O_R3_REPEATED_SKIP_SUMMARY",
+        "passed": true
+      },
+      {
+        "case": "O_R3_EXTERNAL_YEAR_REFRESH",
+        "passed": true
+      },
+      {
+        "case": "O_R3_VERSIONS_AND_R16_DELETE",
+        "passed": true
+      },
+      {
+        "case": "O_R3_E1_E3_CAPTURED_ROUTE",
+        "passed": true
+      },
+      {
+        "case": "O_R3_BOOTSTRAP_ORDER",
+        "passed": true
+      },
+      {
+        "case": "O_S11_DEEP_TRACE",
+        "passed": true
+      },
+      {
+        "case": "O_R31_R24_PRESERVE_PATCH",
+        "passed": true
+      },
+      {
+        "case": "O_R31_R25_PRESERVE_PATCH",
+        "passed": true
+      },
+      {
+        "case": "O_R31_DIRECT_RESUME_PRESERVE",
+        "passed": true
+      },
+      {
+        "case": "O_R31_YEAR_QUARANTINE_OBLIGATIONS",
+        "passed": true
+      },
+      {
+        "case": "O_R31_INVALID_CARD_CLASSIFICATION",
+        "passed": true
+      },
+      {
+        "case": "O_R32_NEXT_PASS_CONTEXT_LIFECYCLE",
+        "passed": true
+      },
+      {
+        "case": "O_R32_NEW_DRAFT_NEVER_REBOUND",
+        "passed": true
+      },
+      {
+        "case": "O_R32_STRICT_VERSION_TYPES",
+        "passed": true
+      },
+      {
+        "case": "O_R33_R07_CAPTURE_OWNERSHIP",
+        "passed": true
+      },
+      {
+        "case": "O_R33_RESPONSE_VERSION_VALIDATION",
+        "passed": true
+      },
+      {
+        "case": "O_R33_RETRY_REPEAT_VS_R16_DELETE",
+        "passed": true
+      },
+      {
+        "case": "O_R34_SC_DEL_01_DELETE",
+        "passed": true
+      }
+    ],
+    "observed_rules": [
+      "COUNTER-REFRESH-RESTORE",
+      "D01",
+      "D02",
+      "D03",
+      "D06",
+      "D07",
+      "D09",
+      "D10",
+      "D12",
+      "D13",
+      "D15",
+      "D18",
+      "DEFER-BATCH-CONTEXT",
+      "F5-MEMORY-LOST",
+      "INVALID_RECONCILE_CARD",
+      "LIST-ERROR",
+      "LIST-OK",
+      "LIST-REFRESH",
+      "LIST-REQ",
+      "LOCAL-NO-RULE",
+      "M-DEFERRED-RECONCILE",
+      "M01",
+      "M02",
+      "M03",
+      "M04",
+      "M05",
+      "M06",
+      "M07",
+      "M09",
+      "M10",
+      "M11",
+      "M12",
+      "M13",
+      "M14",
+      "R01",
+      "R01-ERROR",
+      "R01-REQUEST",
+      "R02",
+      "R03",
+      "R04",
+      "R05",
+      "R06",
+      "R07",
+      "R08",
+      "R10",
+      "R11",
+      "R12",
+      "R13",
+      "R15",
+      "R16",
+      "R16-DELETE",
+      "R17",
+      "R18",
+      "R19",
+      "R20",
+      "R21",
+      "R23",
+      "R23-COUNTER-REFRESH",
+      "R23-LIST-REFRESH",
+      "R23-START-INTERRUPTED",
+      "R24",
+      "R24-COUNTER-REFRESH",
+      "R24-LIST-REFRESH",
+      "R24-PRESERVE-OPERATION",
+      "R25",
+      "R25-PRESERVE-OPERATION",
+      "S-LOGOUT-START",
+      "S02",
+      "S03",
+      "S04",
+      "S05",
+      "S06",
+      "S07",
+      "S08",
+      "S09",
+      "S10",
+      "S11",
+      "S12",
+      "SUGG-OK",
+      "SUGG-REQ",
+      "T01",
+      "T02",
+      "T03",
+      "T04",
+      "T05",
+      "T06",
+      "T07",
+      "T08",
+      "T10",
+      "T14",
+      "T17",
+      "T18",
+      "T19",
+      "T20",
+      "T26",
+      "T27",
+      "T28",
+      "T30"
+    ],
+    "observed_effects": [
+      "ACCEPT_BINDING",
+      "ADVANCE_NO_MUTATION",
+      "ADVANCE_POSITION",
+      "APPLY_LIST",
+      "APPLY_PATCH",
+      "APPLY_SUGGESTIONS",
+      "BLOCK_CURRENT_UNTIL_CHOICE",
+      "BLOCK_WRITE_UNTIL_CHOICE",
+      "BOOTSTRAP_UNCONFIRMED",
+      "CHANGE_DRAFT_CONTENT",
+      "CLEAR_ALL_BINDING_CONTEXT",
+      "CLEAR_BATCH_CONTEXT",
+      "CLEAR_BINDING_CONTEXT",
+      "CLEAR_CREATE_REQ",
+      "CLEAR_OLD_BINDING",
+      "CLEAR_OWN_RECOVERY",
+      "CONFIRMED_NON_EXECUTION",
+      "CONFLICT_RECONCILE",
+      "CONSUME_RETRY_RIGHT",
+      "COUNTER_REFRESH_PENDING",
+      "CREDIT_REVIEW",
+      "DEFER_BATCH_CONTEXT",
+      "DELETE_CONFIRMED",
+      "DELETE_NO_CREDIT",
+      "DISCARD_BATCH_CONTEXT",
+      "DISCARD_DRAFT_ONLY",
+      "DISMISS_RESOLVED_OUTCOME",
+      "EXTERNAL_CHANGE_OBSERVED",
+      "EXTERNAL_CHANGE_RECORDED",
+      "EXTERNAL_RECONCILE_REQUIRED",
+      "FINISH_REVISION",
+      "FIX_SNAPSHOT",
+      "GET_COUNTER",
+      "GET_LIST",
+      "GET_LOOKUP",
+      "GET_RECONCILE",
+      "GET_REV_START",
+      "GET_SUGGESTIONS",
+      "GRANT_RETRY_RIGHT",
+      "HIDE_QUARANTINE",
+      "INVALIDATE_CONTEXTS",
+      "INVALIDATE_OLD_YEAR_REQUESTS",
+      "KEEP_QUARANTINE",
+      "KEEP_RECON_CONTEXT",
+      "KEEP_SERVER_REVIEWS",
+      "LIST_REFRESH_PENDING",
+      "MARK_MODIFIED",
+      "MARK_SKIPPED",
+      "NO_AUTO_GET",
+      "NO_AUTO_MUTATION",
+      "NO_AUTO_OPERATION",
+      "NO_AUTO_POST",
+      "NO_AUTO_RETRY",
+      "NO_AUTO_START",
+      "NO_NEW_BATCH_INSERTION",
+      "NO_PASS_OPENED",
+      "NO_SET_COOKIE",
+      "OPEN_CREATE_FORM",
+      "OPEN_EDIT_FORM",
+      "POST_CREATE",
+      "POST_DELETE",
+      "POST_LOGOUT",
+      "POST_PATCH",
+      "POST_REVIEW",
+      "PRESERVE_INTENT",
+      "PRESERVE_RECOVERY_RECORD",
+      "QUARANTINE_BINDING_CONTEXT",
+      "RESTORE_QUARANTINE",
+      "REVALIDATE_WITHOUT_CLEARING",
+      "SHOW_ACTUAL_CARD",
+      "SHOW_BATCH",
+      "SHOW_CLOSE_CONFIRM",
+      "SHOW_COUNTER_ERROR",
+      "SHOW_READ_ERROR",
+      "SHOW_VERSION_EXHAUSTED",
+      "SNAPSHOT_UNCHANGED",
+      "START_BOOTSTRAP",
+      "START_REVALIDATION",
+      "START_REVISIT_REQUIRE_FRESH_RECONCILE",
+      "SUSPENDED_SNAPSHOT_UNCHANGED",
+      "TRY_WRITE_RECOVERY",
+      "UPDATE_COUNTER_ONLY"
+    ]
+  },
+  "witness_state_invariants": {
+    "passed": true,
+    "states_checked": 409,
+    "issue_count": 0,
+    "issues_sample": []
+  },
+  "coverage": {
+    "mandatory_events_total": 65,
+    "mandatory_events_mapped": 65,
+    "mandatory_events_missing": [],
+    "required_effects_total": 33,
+    "required_effects_missing": [],
+    "oracle_cases_passed": 45,
+    "oracle_cases_total": 45,
+    "state_value_witness_total": 38,
+    "state_value_witness_reached": {
+      "session": [
+        "session_active",
+        "session_initial",
+        "session_logging_out",
+        "session_revalidating",
+        "signed_out"
+      ],
+      "draft": [
+        "draft_confirm_close",
+        "draft_none",
+        "draft_open_clean",
+        "draft_open_modified",
+        "draft_suspended"
+      ],
+      "creation": [
+        "C_cancelled",
+        "C_idle",
+        "C_lookup_in_progress",
+        "C_lookup_not_found_ready",
+        "C_resolved_conflict",
+        "C_resolved_deleted",
+        "C_resolved_rejected",
+        "C_resolved_success",
+        "C_retrying",
+        "C_revalidating_pending",
+        "C_submitting_fresh",
+        "C_uncertain_unchecked"
+      ],
+      "batch": [
+        "M_idle",
+        "M_inflight",
+        "M_reconcile_ready",
+        "M_reconciling",
+        "M_revalidating_pending",
+        "M_uncertain"
+      ],
+      "revision": [
+        "R_active",
+        "R_exhausted",
+        "R_none",
+        "R_ready",
+        "R_reconcile_ready",
+        "R_reconcile_required",
+        "R_reconciling",
+        "R_starting",
+        "R_summary",
+        "R_suspended"
+      ]
+    },
+    "state_value_witness_missing": {},
+    "note": "coverage is established by mandatory transition/effect oracle and reachability witnesses; raw state count is not the completeness criterion"
+  },
+  "http_catalog": {
+    "passed": true,
+    "checks": [
+      "every route/response variant has exactly one closed class",
+      "Q1/Q2: invalid_query included on all routes incl /session, card, review",
+      "R3 bootstrap order flags->query->cookie_auth; invalid query does not confirm session absence",
+      "terminal 409 key_reused/deleted; valid 503 ONLY VALID_503_PRE_MUTATION",
+      "R3.1 card version range 1..2147483647 checked before CONFIRMED_SUCCESS",
+      "R3.2 OperationContext immutable lifecycle + strict integer version types",
+      "R3.3 R07 capture draft ownership from OperationContext; nested card/queue versions before E4",
+      "R3.4 SC-DEL-01 single outgoing DELETE invariant",
+      "R3.3 valid_version applied to nested LOOKUP found card, list and revision-queue item versions before E4",
+      "DELETE refusal catalogue exact; foreign codes unreadable",
+      "Q16 admission->query->JSON->binding (logout); POST/PATCH query->JSON->domain; DELETE body->query->domain",
+      "every classification has applicable transition evidence; session_binding vectors match"
+    ],
+    "errors": []
+  },
+  "server_protocols": {
+    "passed": true,
+    "checks": [
+      "FOR SHARE domain mutations vs FOR UPDATE logout; Q4 no auto retry; Q13 server-level Set-Cookie ban",
+      "table D deterministic; absent row is not rollback",
+      "lookup classification deterministic",
+      "AD-02 cookie before/after admission; independent same-user sessions; mutation/logout serialization"
+    ],
+    "errors": []
+  },
+  "exploration": {
+    "passed": true,
+    "max_depth": 5,
+    "states_visited": 3844,
+    "states_by_depth": {
+      "0": 1,
+      "1": 2,
+      "2": 7,
+      "3": 48,
+      "4": 418,
+      "5": 3368
+    },
+    "graph_edges_checked": 303543,
+    "full_events_checked": 434321,
+    "full_event_digest": "183e774fda4e9abc44303c7d5190415aedd37e4afb1d16e48a9d85bb9c34bea7",
+    "state_coverage": {
+      "session": {
+        "total": 5,
+        "reached": [
+          "session_initial",
+          "session_active",
+          "session_logging_out",
+          "session_revalidating",
+          "signed_out"
+        ],
+        "missing": []
+      },
+      "draft": {
+        "total": 5,
+        "reached": [
+          "draft_none",
+          "draft_open_clean",
+          "draft_open_modified",
+          "draft_confirm_close",
+          "draft_suspended"
+        ],
+        "missing": []
+      },
+      "creation": {
+        "total": 12,
+        "reached": [
+          "C_idle",
+          "C_submitting_fresh"
+        ],
+        "missing": [
+          "C_retrying",
+          "C_uncertain_unchecked",
+          "C_lookup_in_progress",
+          "C_lookup_not_found_ready",
+          "C_revalidating_pending",
+          "C_resolved_success",
+          "C_resolved_rejected",
+          "C_resolved_conflict",
+          "C_resolved_deleted",
+          "C_cancelled"
+        ]
+      },
+      "batch": {
+        "total": 6,
+        "reached": [
+          "M_idle",
+          "M_inflight",
+          "M_uncertain",
+          "M_reconciling",
+          "M_revalidating_pending"
+        ],
+        "missing": [
+          "M_reconcile_ready"
+        ]
+      },
+      "revision": {
+        "total": 10,
+        "reached": [
+          "R_none",
+          "R_ready",
+          "R_starting",
+          "R_suspended"
+        ],
+        "missing": [
+          "R_active",
+          "R_reconcile_required",
+          "R_reconciling",
+          "R_reconcile_ready",
+          "R_exhausted",
+          "R_summary"
+        ]
+      }
+    },
+    "deadlocks": {
+      "unintended_sinks": [],
+      "sink_count": 0
+    },
+    "violation_counts": [],
+    "state_violations": 0,
+    "transition_violations": 0,
+    "violations_sample": [],
+    "rules_exercised_count": 76,
+    "rules_exercised": [
+      "COUNTER-REFRESH-RESTORE",
+      "D01",
+      "D02",
+      "D03",
+      "D04",
+      "D05",
+      "D06",
+      "D07",
+      "D08",
+      "D09",
+      "D10",
+      "D12",
+      "D13",
+      "D14",
+      "D15",
+      "D16",
+      "D17",
+      "D18",
+      "F5-MEMORY-LOST",
+      "INVALID_RECONCILE_CARD",
+      "LIST-ERROR",
+      "LIST-OK",
+      "LIST-REFRESH",
+      "LIST-REQ",
+      "LOCAL-NO-RULE",
+      "M-DEFERRED-RECONCILE",
+      "M01",
+      "M02",
+      "M03",
+      "M04",
+      "M05",
+      "M06",
+      "M07",
+      "M08",
+      "M09",
+      "M11",
+      "M12",
+      "M13",
+      "M14",
+      "R01",
+      "R01-ERROR",
+      "R01-REQUEST",
+      "R02",
+      "R03",
+      "R04",
+      "R18",
+      "R20",
+      "R21",
+      "R23",
+      "R23-COUNTER-REFRESH",
+      "R23-LIST-REFRESH",
+      "R23-START-INTERRUPTED",
+      "S-LOGOUT-START",
+      "S01",
+      "S02",
+      "S03",
+      "S04",
+      "S05",
+      "S06",
+      "S07",
+      "S08",
+      "S09",
+      "S10",
+      "S11",
+      "S12",
+      "SUGG-ERROR",
+      "SUGG-OK",
+      "SUGG-REQ",
+      "T01",
+      "T03",
+      "T04",
+      "T05",
+      "T06",
+      "T07",
+      "T08",
+      "T28"
+    ],
+    "effects_exercised_count": 71,
+    "effects_exercised": [
+      "ACCEPT_BINDING",
+      "APPLY_LIST",
+      "APPLY_PATCH",
+      "APPLY_SUGGESTIONS",
+      "BLOCK_WRITE_UNTIL_CHOICE",
+      "BOOTSTRAP_UNCONFIRMED",
+      "CHANGE_DRAFT_CONTENT",
+      "CLEAR_ALL_BINDING_CONTEXT",
+      "CLEAR_BATCH_CONTEXT",
+      "CLEAR_BINDING_CONTEXT",
+      "CLEAR_CREATE_REQ",
+      "CLEAR_MODIFIED",
+      "CLEAR_OLD_BINDING",
+      "CLEAR_OWN_RECOVERY",
+      "CLOSE_CLEAN_DRAFT",
+      "CONFIRMED_NON_EXECUTION",
+      "COUNTER_REFRESH_PENDING",
+      "DEFER_BATCH_CONTEXT",
+      "DELETE_CONFIRMED",
+      "DISCARD_BATCH_CONTEXT",
+      "DISCARD_DRAFT_ONLY",
+      "FIX_SNAPSHOT",
+      "GET_COUNTER",
+      "GET_LIST",
+      "GET_RECONCILE",
+      "GET_REV_START",
+      "GET_SUGGESTIONS",
+      "HIDE_QUARANTINE",
+      "INVALIDATE_CONTEXTS",
+      "INVALIDATE_OLD_YEAR_REQUESTS",
+      "INVALID_QUEUE_SNAPSHOT",
+      "KEEP_DRAFT",
+      "KEEP_QUARANTINE",
+      "KEEP_RECON_CONTEXT",
+      "LIST_REFRESH_PENDING",
+      "MARK_MODIFIED",
+      "NO_AUTO_OPERATION",
+      "NO_AUTO_RETRY",
+      "NO_AUTO_START",
+      "NO_NEW_BATCH_INSERTION",
+      "NO_PASS_EMPTY",
+      "NO_PASS_OPENED",
+      "NO_SET_COOKIE",
+      "OPEN_CREATE_FORM",
+      "OPEN_EDIT_FORM",
+      "POST_CREATE",
+      "POST_DELETE",
+      "POST_LOGOUT",
+      "POST_PATCH",
+      "POST_REVIEW",
+      "PRESERVE_INTENT",
+      "PRESERVE_RECOVERY_RECORD",
+      "QUARANTINE_BINDING_CONTEXT",
+      "RESTORE_QUARANTINE",
+      "REVALIDATE_WITHOUT_CLEARING",
+      "SHOW_ACTUAL_CARD",
+      "SHOW_BATCH_UNAVAILABLE",
+      "SHOW_CLOSE_CONFIRM",
+      "SHOW_CONFLICT",
+      "SHOW_COUNTER_ERROR",
+      "SHOW_DELETED",
+      "SHOW_READ_ERROR",
+      "SHOW_REFUSAL",
+      "SHOW_REVIEWED",
+      "SHOW_REVIEWED_ELSEWHERE_NOT_CREDITED",
+      "SHOW_VERSION_EXHAUSTED",
+      "START_BOOTSTRAP",
+      "START_REVALIDATION",
+      "SUSPENDED_SNAPSHOT_UNCHANGED",
+      "TRY_WRITE_RECOVERY",
+      "UPDATE_COUNTER_ONLY"
+    ]
+  },
+  "properties": {
+    "passed": true,
+    "logout_active_states_checked": 3282,
+    "revalidating_bootstrap_states_checked": 287,
+    "issue_count": 0,
+    "issues_sample": []
+  },
+  "negative_controls": {
+    "total": 15,
+    "detected": 15,
+    "passed": true,
+    "results": [
+      {
+        "name": "competing_revision_start_rule",
+        "fault": "duplicate executable REVISION_START rule in LOCAL_RULES",
+        "detected": true,
+        "detail": "base=['R02'], faulty=['R02', 'R02-COMPETING'], disposition=AMBIGUOUS_RULE, violations=['bad disposition AMBIGUOUS_RULE', \"AMBIGUOUS_RULE has applicable executable rules ['R02', 'R02-COMPETING']\"]"
+      },
+      {
+        "name": "actual_vs_normative_rule_mismatch",
+        "fault": "REVISION_START action returns a wrong normative rule id",
+        "detected": true,
+        "detail": "disposition=RULE_MISMATCH, violations=['bad disposition RULE_MISMATCH', \"RULE_MISMATCH has applicable executable rules ['R02']\"]"
+      },
+      {
+        "name": "O_R01_ERROR_TRANSITION",
+        "fault": "R01-ERROR replaced by REJECT on real model",
+        "detected": true,
+        "detail": "mandatory event must be TRANSITION, got REJECT (injected REJECT); trace=['LOCAL:INIT_DOCUMENT', 'HTTP:BOOTSTRAP status=200 body=bootstrap req#1/op#0', 'LOCAL:REFRESH_REVISION_COUNTER', 'HTTP:REV_COUNTER status=500 detail=internal_error req#2/op#0']"
+      },
+      {
+        "name": "O_LOGOUT_QUARANTINE_S11",
+        "fault": "S11 replaced by COALESCE on real model",
+        "detected": true,
+        "detail": "mandatory event must be TRANSITION, got COALESCE (injected COALESCE); trace=['LOCAL:INIT_DOCUMENT', 'HTTP:BOOTSTRAP status=200 body=bootstrap req#1/op#0', 'LOCAL:OPEN_CREATE_FORM', 'LOCAL:FIELD_CHANGED', \"LOCAL:SUBMIT_CREATE action='done'\", 'TRANSPORT:CREATE transport=true req#2/op#1', 'LOCAL:LOOKUP_CREATE', 'HTTP:LOOKUP status=200 lookup=not_found body=lookup req#3/op#1', 'LOCAL:LOGOUT_START', 'HTTP:LOGOUT status=400 detail=invalid_request req#4/op#2']"
+      },
+      {
+        "name": "delete_foreign_error_code",
+        "fault": "garden_seed_batch_version_exhausted added to DELETE catalogue",
+        "detected": true,
+        "detail": "base_ok=True, after_fault_ok=False"
+      },
+      {
+        "name": "O_DRAFT_FOREIGN_PRESERVED",
+        "fault": "single gate clears foreign newer draft",
+        "detected": true,
+        "detail": "late result must preserve newer draft content/id; trace=['LOCAL:INIT_DOCUMENT', 'HTTP:BOOTSTRAP status=200 body=bootstrap req#1/op#0', 'LOCAL:OPEN_CREATE_FORM', 'LOCAL:FIELD_CHANGED', \"LOCAL:SUBMIT_CREATE action='done'\", 'LOCAL:CLOSE_DRAFT', 'LOCAL:CONFIRM_CLOSE_DRAFT', 'LOCAL:OPEN_CREATE_FORM', 'LOCAL:FIELD_CHANGED', 'HTTP:CREATE status=201 body=created req#2/op#1']"
+      },
+      {
+        "name": "O_LOOKUP_REPLACED_REDELIVERY",
+        "fault": "old request_id accepted as replacement lookup capture",
+        "detected": true,
+        "detail": "old lookup redelivery ignored; trace=['LOCAL:INIT_DOCUMENT', 'HTTP:BOOTSTRAP status=200 body=bootstrap req#1/op#0', 'LOCAL:OPEN_CREATE_FORM', 'LOCAL:FIELD_CHANGED', \"LOCAL:SUBMIT_CREATE action='done'\", 'TRANSPORT:CREATE transport=true req#2/op#1', 'LOCAL:LOOKUP_CREATE', 'HTTP:LOOKUP status=200 lookup=not_found body=lookup req#3/op#1', 'LOCAL:LOOKUP_CREATE', 'HTTP:LOOKUP status=200 lookup=found body=lookup req#3/op#1']"
+      },
+      {
+        "name": "O_BATCH_DELETE_SEND",
+        "fault": "POST_DELETE effect removed on real model",
+        "detected": true,
+        "detail": "DELETE send effect + request + operation identity required; trace=['LOCAL:INIT_DOCUMENT', 'HTTP:BOOTSTRAP status=200 body=bootstrap req#1/op#0', 'LOCAL:REFRESH_REVISION_COUNTER', 'HTTP:REV_COUNTER status=200 body=revision_queue req#2/op#0', 'LOCAL:REVISION_START', 'HTTP:REV_START status=200 body=revision_queue req#3/op#0', \"LOCAL:SUBMIT_BATCH op='DELETE' batch_id='b1' expected=1 in_revision=True\"]"
+      },
+      {
+        "name": "operation_rebound_on_retry",
+        "fault": "OperationContext op_id reused with new draft ownership",
+        "detected": true,
+        "detail": "violations=[\"OperationContext op_id 1 mutated/rebound across transition at batch: OperationContext(binding='B1', batch_id='b1', op_id=1, op='PATCH', payload='neg-op-payload', draft_id=1, draft_rev=1) -> OperationContext(binding='B1', batch_id='b1', op_id=1, op='PATCH', payload='neg-op-payload', draft_id=2, draft_rev=1)\", \"OperationContext op_id 1 mutated/rebound across transition at BATCH capture: OperationContext(binding='B1', batch_id='b1', op_id=1, op='PATCH', payload='neg-op-payload', draft_id=1, draft_rev=1) -> OperationContext(binding='B1', batch_id='b1', op_id=1, op='PATCH', payload='neg-op-payload', draft_id=2, draft_rev=1)\", 'explicit retry did not reuse immutable OperationContext from recon']"
+      },
+      {
+        "name": "operation_context_capture_divergence",
+        "fault": "batch OperationContext mutated while capture keeps original",
+        "detected": true,
+        "detail": "violations=['batch: operation draft_id mismatch', 'BATCH capture OperationContext differs from batch state']"
+      },
+      {
+        "name": "r16_delete_reused_context_or_stale_version",
+        "fault": "R16 DELETE reuses old context/new op_id or stale version",
+        "detected": true,
+        "detail": "reuse=['R16 explicit DELETE did not create a DELETE OperationContext', 'SC-DEL-01: outgoing DELETE OperationContext payload must be empty'] same_id=[\"OperationContext op_id 1 mutated/rebound across transition at batch: OperationContext(binding='B1', batch_id='b1', op_id=1, op='REVIEW', payload='', draft_id=0, draft_rev=0) -> OperationContext(binding='B1', batch_id='b1', op_id=1, op='DELETE', payload='', draft_id=0, draft_rev=0)\", \"OperationContext op_id 1 mutated/rebound across transition at BATCH capture: OperationContext(binding='B1', batch_id='b1', op_id=1, op='REVIEW', payload='', draft_id=0, draft_rev=0) -> OperationContext(binding='B1', batch_id='b1', op_id=1, op='DELETE', payload='', draft_id=0, draft_rev=0)\"] stale=['R16 DELETE must use current reconciled version']"
+      },
+      {
+        "name": "invalid_lookup_found_completes_intent",
+        "fault": "invalid nested LOOKUP found version resolves/clears recovery",
+        "detected": true,
+        "detail": "violations=['invalid nested LOOKUP found card version must be classified UNREADABLE before success', 'invalid LOOKUP found version completed intent or cleared recovery', 'invalid LOOKUP found version deleted recovery']"
+      },
+      {
+        "name": "invalid_rev_start_creates_pass",
+        "fault": "invalid queue element version opens a revision pass",
+        "detected": true,
+        "detail": "violations=['invalid list/queue item version must be classified UNREADABLE before success', 'invalid REV_START queue created a pass']"
+      },
+      {
+        "name": "r07_capture_draft_divergence",
+        "fault": "BATCH capture draft fields mutated independently of operation",
+        "detected": true,
+        "detail": "violations=['batch: operation draft_id mismatch', 'batch: operation draft_rev mismatch', 'BATCH capture: operation draft_id mismatch', 'BATCH capture: operation draft_rev mismatch']"
+      },
+      {
+        "name": "delete_sc_del_01_payload_violation",
+        "fault": "non-empty DELETE body accepted or previous PATCH payload inherited",
+        "detected": true,
+        "detail": "accept=['applicable executable rule uniqueness: 0 candidates []', 'R16 DELETE body/payload must be empty (SC-DEL-01)'] inherit=['R16 DELETE body/payload must be empty (SC-DEL-01)', 'SC-DEL-01: outgoing DELETE capture must have 0-byte body and valid expected_version only in query'] inv=['DELETE batch state violates SC-DEL-01 (0-byte body / expected_version only in query)', 'DELETE batch payload must be empty']"
+      }
+    ]
+  },
+  "r33_normative_transition_checks": {
+    "passed": true,
+    "results": [
+      {
+        "name": "repeat_preserves_context",
+        "passed": true
+      },
+      {
+        "name": "r16_delete_new_context_actual_version",
+        "passed": true
+      }
+    ]
+  },
+  "checker_self_check": "PASS"
+}

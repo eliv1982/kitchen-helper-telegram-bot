@@ -465,6 +465,17 @@ records the direction; it approves nothing and changes no current capability cla
 
 ---
 
+## Garden G1.1 — Seed Core contract freeze (RG-1 PASSED 2027-01-02; NOT IMPLEMENTED; RG-2 NOT AUTHORIZED)
+
+**Authority:** Owner/Teya final acceptance recorded as **KHD-89** in `docs/DECISIONS.md` on 2027-01-02. **Documentation/contract freeze only; no implementation, migration, deployment or activation is authorized.**
+
+**Disposition:** Garden G1.1 increment A (Seed Core) **RG-1 is PASSED — 43 PASS, 0 FAIL, 1 N/A** (RG1-35 — N/A under AD-04; remaining 43 findings — PASS). The accepted RG-1 set is documentation in the working tree pending the Owner's commit: Seed Core Contract v1.0, UX Baseline Amendment 01, Post-Discovery Design Delta, Acceptance Scenarios and Acceptance and Change Record (RG-1), with the accepted Reference Model R3.4 and its verification evidence preserved in `reference_models/garden_g1_1_rg1/`. **RG-2 remains NOT AUTHORIZED**; **DEP-01 remains open** (Owner/Teya decision before implementation 0016); increments B (favorite varieties) and C (purchase plan) and all DEFERRED items remain outside A and unchanged.
+
+| Item | Reference | Status | Boundaries |
+|---|---|---|---|
+| Garden G1.1 Seed Core A — RG-1 contract freeze | `docs/product/GARDEN_G1.1_RG-1_Seed_Core_Contract_v1.0.md`; `GARDEN_G1.1_RG-1_Seed_Core_Acceptance_and_Change_Record.md` §10; `docs/DECISIONS.md` KHD-89 | **RG-1 PASSED 2027-01-02 — documentation only; NOT IMPLEMENTED, NOT DEPLOYED** | RG-2 NOT AUTHORIZED; DEP-01 open (decision before implementation 0016); implementation/migration `0016` require separate Owner/Teya decisions. |
+| Garden G1.1 increments B / C and DEFERRED | Design Delta §6–§8; KHD-88 register | **Not in A; unchanged** | B/C separate contracts; DEFERRED items remain future-only; no implementation authorized. |
+
 ## Deferred Kitchen initiatives — Kitchen → Garden handoff (2026-12-28)
 
 **Authority:** Owner/Teya decision recorded as **KHD-88** on 2026-12-28 from the Owner-supplied Kitchen → Garden handoff (dated 2026-12-28, preserved outside Git). **Documentation and preservation only; no implementation, code, migration, provider call, commit, push or production change is authorized.**
@@ -504,7 +515,7 @@ Recovered decisions and constraints preserved from prior discussions (not a new 
 
 - House Helper is the product; Kitchen and Garden are modules; Fedya is one assistant character; the interface is Russian; user data remains isolated per user. **Do not transfer culinary context into Garden or Garden context into Kitchen without an explicit product decision.**
 - Before returning to a deferred Kitchen item: reconcile this register with `docs/product/BACKLOG.md`, `docs/STATUS.md`, `docs/DECISIONS.md`, the applicable frozen specifications and actual primary-user feedback. For the selected item, run a small current read-only preflight, agree scope and acceptance criteria, then implement. Do not reopen all old findings without a reproducible cause; do not confuse product ideas with live defects.
-- **Garden start:** `HOUSE_HELPER_GARDEN_USER_DISCOVERY_2026-12-19.md` (Owner-supplied, outside Git) records needs and proposed priorities; it is **not** an approved MVP or technical contract. The next working step is to formulate the Garden MVP-1 product scope and acceptance criteria (January seed audit and sowing-planning increment) for Owner approval, then inventory shared House Helper components for reuse (auth/identity, data isolation, UI, storage, photo/AI interfaces, operations) and separately design the Garden data model and module entry. No implementation, migration, schema or production deployment without approval.
+- **Garden start:** `HOUSE_HELPER_GARDEN_USER_DISCOVERY_2026-12-19.md` (Owner-supplied, outside Git) records needs and proposed priorities; for increment A, the Garden G1.1 Seed Core contract freeze **RG-1 is PASSED 2027-01-02** (Owner/Teya final acceptance 43 PASS, 0 FAIL, 1 N/A; KHD-89; see the Garden G1.1 section above). **RG-2 remains NOT AUTHORIZED** and **DEP-01 remains open** (decision before implementation 0016); implementation, migration `0016`, schema or production deployment require separate Owner/Teya decisions and are not approved by RG-1. B/C and DEFERRED items remain outside A and unchanged.
 
 ---
 

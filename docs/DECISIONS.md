@@ -1182,6 +1182,22 @@ Lena and Teya agreed the priority order recorded in the Owner-supplied Kitchen �
 - **No silent rewrite:** earlier Kitchen priorities, KH-F01-B2 research/draft history and KHD-50/KHD-86 results remain as recorded.
 
 
+## Owner decision — Garden G1.1 RG-1 Seed Core contract freeze final acceptance (Owner and Teya, 2027-01-02)
+
+Owner/Teya final acceptance completes Garden G1.1 Seed Core increment A (RG-1): the accepted contract freeze documents, the accepted Reference Model R3.4 and the recorded verification evidence form the RG-1 baseline. **RG-1 is PASSED: 43 PASS, 0 FAIL, 1 N/A** (RG1-35 — N/A under AD-04; all other 43 findings — PASS). **RG-2 remains NOT AUTHORIZED** and **DEP-01 remains open** (decision before implementation 0016).
+
+| ID | Decision | Status |
+|---|---|---|
+| **KHD-89** | **Garden G1.1 Seed Core RG-1 final acceptance and contract freeze.** (1) **Verdict:** Owner/Teya final acceptance 2027-01-02 — **RG-1 PASSED: 43 PASS, 0 FAIL, 1 N/A**; RG1-35 is N/A under AD-04; the remaining 43 findings (RG1-01–RG1-34, RG1-36–RG1-44) are PASS; historical R1–R5 audit results and severities remain preserved as recorded. (2) **Accepted set:** Seed Core Contract v1.0 (`SC-*`, `AC-D*`), UX Baseline Amendment 01 (`UXR-*`), Acceptance Scenarios (`S-*`, including S-RM-01–S-RM-12), Post-Discovery Design Delta (DD/AD/Q rationale) and Acceptance and Change Record (history, matrix RG1-01–RG1-44, acceptance §10); superseded Architecture Baseline Amendment 01 remains a non-normative pointer. (3) **Reference Model:** accepted Reference Model R3.4 (R2 Q1–Q17 + R3/R3.1/R3.2/R3.3/R3.4; independent validation PASS; Teya ACCEPTED) remains frozen and unchanged, and is preserved with its verification evidence in `reference_models/garden_g1_1_rg1/` (`README.md`, `RESULT_REPORT.md`, `TRACEABILITY_MATRIX.md`, `Q1_Q17_DECISIONS_REGISTRY.md`, `checker_results.json`, scenarios/oracle/checker, `vectors/` catalog and results). (4) **Editorial correction:** non-blocking editorial inaccuracy in §6.1/S-RM-01 corrected — repeat of `prior = DELETE` preserves the prior `op_id` and original empty `OperationContext`; a new `op_id` is allowed only when `prior ≠ DELETE`. (5) **Gates:** **RG-2 NOT AUTHORIZED** — no implementation, migration, deployment or activation is authorized; **DEP-01 remains open** — Owner/Teya decision before implementation 0016; RG-3–RG-6 unchanged; increments B/C and DEFERRED unchanged. (6) **Status documents:** `docs/STATUS.md`, this `docs/DECISIONS.md` (KHD-89) and `docs/product/BACKLOG.md` are updated. (7) **Scope:** documentation and acceptance only — no application code, test, migration, configuration, CI, Foundation, Kitchen, Production or Reference Model change; commit and push are performed by the Owner from the prepared file list; unrelated untracked files, caches, secrets and temporary artifacts are excluded. | **ACCEPTED — RG-1 PASSED 2027-01-02 (Owner/Teya final acceptance: 43 PASS, 0 FAIL, 1 N/A); RG-2 NOT AUTHORIZED; DEP-01 open** |
+
+### Why / alternatives / boundaries
+
+- **Accepted contract, not implementation:** RG-1 is the expert-consultation/contract-freeze gate for Seed Core A; passing it fixes the normative contract and evidence baseline only and does not authorize RG-2 implementation, migration `0016`, deployment or activation.
+- **N/A is not hidden:** RG1-35 remains N/A under AD-04 (PostgreSQL-only scope) with the historical R5 finding preserved; it is counted as the single N/A and not as PASS or FAIL.
+- **Frozen model and preserved evidence:** the accepted Reference Model R3.4 is retained unchanged as the executable specification/evidence baseline; commit includes it together with `checker_results.json`, `vectors/` catalog/results and model documentation so RG-1 acceptance is reproducible.
+- **No silent rewrite:** earlier audit history R1–R5, earlier decisions KHD-87/KHD-88, baseline documents 2026-12-30 and the superseded amendment remain as recorded; the editorial correction changes wording only, not the accepted semantics.
+- **Open items stay open:** RG-2 authorization and DEP-01 remain separate Owner/Teya decisions; no implementation work is authorized by this acceptance.
+
 ## Change discipline
 
 Add a new decision (date, rationale, alternatives and approval source) only after an actual decision. For a change to an earlier decision, reference its ID and record the replacement instead of silently rewriting history. Link full Stage 2A/2B originals when recovered.
